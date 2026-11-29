@@ -36,7 +36,7 @@ misses. Read the result:
 | `name  summary  [kind scope] entry` | an existing tool or project command | use it; `rice-agent show <name>` for flags |
 | `WANTED <family>: build <name> before use` | known recurring work with no tool yet | build it first (trigger T2) |
 | `SEEN <date> <project>: earlier miss` | this work was done inline before | build it first (trigger T2) |
-| no output, exit 1 | nothing known | decide below; the miss is now recorded |
+| no stdout, a `find: no match` line on stderr, exit 1 | nothing known | decide below; the miss is now recorded |
 
 ### 2. Decide
 

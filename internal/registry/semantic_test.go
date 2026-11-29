@@ -316,14 +316,14 @@ func TestFindSemanticFallback(t *testing.T) {
 		if el := time.Since(start); el > 3*time.Second {
 			t.Errorf("%s took %s", c.name, el)
 		}
-		if code != cli.ExitNegative || out != "" || errOut != "" {
+		if code != cli.ExitNegative || out != "" || errOut != missDiagnostic {
 			t.Errorf("%s: exit %d out %q err %q", c.name, code, out, errOut)
 		}
 		if m := lastMiss(t, getenv); m.Semantic {
 			t.Errorf("%s: miss logged semantic true", c.name)
 		}
 		_, _, errOut = run(t, getenv, "find", "--debug", "--project", p, c.query+" again")
-		if !strings.Contains(errOut, c.debug) || strings.Count(errOut, "\n") != 1 {
+		if !strings.Contains(errOut, c.debug) || !strings.HasSuffix(errOut, missDiagnostic) || strings.Count(errOut, "\n") != 2 {
 			t.Errorf("%s debug %q, want %q", c.name, errOut, c.debug)
 		}
 	}
@@ -337,7 +337,7 @@ func TestFindSemanticFallback(t *testing.T) {
 	}
 	before := len(calls())
 	code, out, errOut := run(t, noZg, "find", "--debug", "--project", p, "summarize this quarterly sales spreadsheet")
-	if code != cli.ExitNegative || out != "" || errOut != "rice-agent: debug: semantic recall off: zg not on PATH\n" || len(calls()) != before {
+	if code != cli.ExitNegative || out != "" || errOut != "rice-agent: debug: semantic recall off: zg not on PATH\n"+missDiagnostic || len(calls()) != before {
 		t.Errorf("no zg: exit %d out %q err %q", code, out, errOut)
 	}
 	if m := lastMiss(t, noZg); m.Semantic {
