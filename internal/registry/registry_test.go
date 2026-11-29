@@ -436,6 +436,24 @@ func TestMissLogAndSeen(t *testing.T) {
 	}
 }
 
+// A bare miss used to exit 1 with no output at all, which agents read as a crash.
+func TestMissExplainsItself(t *testing.T) {
+	getenv := testEnv(t, nil)
+	code, out, errOut := run(t, getenv, "find", "--project", fixture("project"), "bake", "sourdough", "bread", "loaf")
+	if code != cli.ExitNegative || out != "" {
+		t.Fatalf("miss: exit %d out %q", code, out)
+	}
+	for _, want := range []string{"find: no match", "negative result", "rice-agent index"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("miss stderr %q lacks %q", errOut, want)
+		}
+	}
+	code, out, errOut = run(t, getenv, "find", "--json", "--project", fixture("project"), "bake sourdough bread loaf")
+	if code != cli.ExitNegative || !strings.Contains(out, `"results":[]`) || !strings.Contains(errOut, "find: no match") {
+		t.Errorf("json miss: exit %d out %q stderr %q", code, out, errOut)
+	}
+}
+
 func TestWantedHint(t *testing.T) {
 	getenv := testEnv(t, nil)
 	code, out, _ := run(t, getenv, "find", "--project", fixture("project"), "source nvm before node")
