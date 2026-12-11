@@ -43,11 +43,11 @@
   ],
   "test": "bash test.sh",
   "replaces": [
-    "\\bps\\b[^|;&]*-o\\s*etime=",
-    "\\bpgrep\\b[^|;&]*\\s-[a-zA-Z]*f",
-    "(?s)\\b(while|until)\\b.*?;\\s*do\\b.*?\\bsleep\\s+[0-9]",
+    "\\bps\\s[^|;&\\n]*-o\\s*etime=",
+    "\\bpgrep\\s+-[a-zA-Z]*f",
+    "\\b(while|until)\\b[^;\\n]{0,200};\\s*do\\b[^\\n]{0,200}?\\bsleep\\s+[0-9]",
     "\\bkill\\s+-0\\s+",
-    "\\bnohup\\s+\\S.*&"
+    "(?m)\\bnohup\\s+\\S[^\\n]*[^&\\n]&\\s*(?:$|;|\\))"
   ],
   "status": "trial",
   "origin": {
