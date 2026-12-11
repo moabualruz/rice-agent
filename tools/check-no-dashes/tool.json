@@ -34,7 +34,7 @@
     "(?i)\\b(?:rg|[ef]?grep)\\b.*U\\+201[34]",
     "\\b(?:rg|[ef]?grep)\\b.*[\\x{2013}\\x{2014}]"
   ],
-  "status": "trial",
+  "status": "active",
   "origin": {
     "date": "2026-10-17",
     "builder": "claude-opus-5-5",
