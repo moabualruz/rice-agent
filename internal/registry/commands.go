@@ -134,6 +134,8 @@ type Hint struct {
 	Query         string `json:"query,omitempty"`
 }
 
+const missDiagnostic = "rice-agent: find: no match (exit 1 is a negative result, not an error); try broader intent words, --debug for recall detail, or rice-agent index to refresh a stale index\n"
+
 func runFind(env *cli.Env) int {
 	var words []string
 	asJSON, debug, project, limit := false, false, "", DefaultLimit
@@ -229,6 +231,9 @@ func runFind(env *cli.Env) int {
 		w.Flush()
 	}
 	if len(results) == 0 {
+		// A silent exit 1 read as a crash to agents; name the negative result and the next step.
+		// The query is never echoed: it can carry a secret (see the redaction canary).
+		fmt.Fprint(env.Stderr, missDiagnostic)
 		return cli.ExitNegative
 	}
 	return cli.ExitOK
