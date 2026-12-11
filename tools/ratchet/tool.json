@@ -47,7 +47,7 @@
     "\\|\\|\\s*git\\s+(?:reset\\s+--hard|checkout\\s+--\\s|restore\\s)",
     "(?s)\\b(?:for|while|until)\\b.*?\\bgit\\s+commit\\b.*?\\bgit\\s+reset\\s+--hard\\b"
   ],
-  "status": "trial",
+  "status": "active",
   "origin": {
     "date": "2026-10-17",
     "builder": "claude-opus-5-5",

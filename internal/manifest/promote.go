@@ -1,11 +1,13 @@
 package manifest
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 )
+
+var trialStatus = regexp.MustCompile(`("status"\s*:\s*)"trial"`)
 
 // PromoteIfTrial atomically changes a trial tool's manifest status to active.
 func PromoteIfTrial(t *Tool) (bool, error) {
@@ -16,17 +18,20 @@ func PromoteIfTrial(t *Tool) (bool, error) {
 	if current.Status != "trial" {
 		return false, nil
 	}
-	current.Status = "active"
-	raw, err := json.MarshalIndent(current, "", "  ")
+	path := filepath.Join(current.Dir, FileName)
+	original, err := os.ReadFile(path)
 	if err != nil {
 		return false, err
 	}
-	raw = append(raw, '\n')
+	matches := trialStatus.FindAll(original, -1)
+	if len(matches) != 1 {
+		return false, fmt.Errorf("%s: want exactly one \"status\": \"trial\" line, found %d", path, len(matches))
+	}
+	raw := trialStatus.ReplaceAll(original, []byte(`${1}"active"`))
 	if err := Validate(raw); err != nil {
 		return false, err
 	}
 
-	path := filepath.Join(current.Dir, FileName)
 	info, err := os.Stat(path)
 	if err != nil {
 		return false, err

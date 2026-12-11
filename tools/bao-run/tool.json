@@ -43,7 +43,7 @@
     ":8200/v1/kv/",
     "\\bbao login\\b.*userpass"
   ],
-  "status": "trial",
+  "status": "active",
   "origin": {
     "date": "2026-10-17",
     "builder": "claude-opus-5-5",

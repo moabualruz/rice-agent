@@ -61,7 +61,7 @@
       "reason": "repo-state reports local Git working-tree state; pr-flow reads and lands GitHub pull requests and workflow runs"
     }
   ],
-  "status": "trial",
+  "status": "active",
   "origin": {
     "date": "2026-10-17",
     "builder": "claude-opus-5-5",

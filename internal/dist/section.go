@@ -24,7 +24,7 @@ const sectionUsage = `Usage: rice-agent section install --name <NAME> --source <
 install writes the managed block <!-- NAME_START --> ... <!-- NAME_END --> from the source into
 every harness instruction file under the destination home, preserving all other content:
   ~/.config/agent-instructions/shared/KERNEL.md and shared/AGENTS.md (created when absent),
-  every ~/.config/agent-instructions/compiled/*.md and *.mdc,
+  every ~/.config/agent-instructions/compiled/*.md and *.mdc except the generated CATALOG_GUIDANCE.md,
   ~/.claude/CLAUDE.md, ~/.codex/AGENTS.md, ~/AGENTS.md, ~/.config/opencode/AGENTS.md,
   ~/.gemini/GEMINI.md, ~/.copilot/copilot-instructions.md, ~/.hermes/SOUL.md (created when absent),
   ~/AGENTS.override.md, ~/.codex/AGENTS.override.md, ~/.grok/AGENTS.md, ~/.pi/agent/AGENTS.md,
@@ -325,6 +325,9 @@ func discoverTargets(home string, create bool) ([]*sectionTarget, []sectionEntry
 		sort.Strings(names)
 		for _, n := range names {
 			if !strings.HasSuffix(n, ".md") && !strings.HasSuffix(n, ".mdc") {
+				continue
+			}
+			if n == "CATALOG_GUIDANCE.md" {
 				continue
 			}
 			p := filepath.Join(compiled, n)
