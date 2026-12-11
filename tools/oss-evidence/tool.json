@@ -39,7 +39,7 @@
     "\\bcurl\\b.*\\bapi\\.deps\\.dev/v3",
     "\\bcurl\\b.*\\bapi\\.osv\\.dev/v1/query"
   ],
-  "status": "trial",
+  "status": "active",
   "origin": {
     "date": "2026-10-17",
     "builder": "claude-opus-5-5",

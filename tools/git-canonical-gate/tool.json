@@ -34,7 +34,7 @@
       "reason": "git-canonical-gate validates canonical gate receipts and retry reuse; check-no-dashes checks text for Unicode dash characters"
     }
   ],
-  "status": "trial",
+  "status": "active",
   "origin": {
     "date": "2026-10-20",
     "builder": "gpt-6.1-sol",

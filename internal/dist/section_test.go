@@ -483,3 +483,20 @@ func TestSectionUsageAndSourceValidation(t *testing.T) {
 		t.Fatalf("dry run: %d %s", code, out)
 	}
 }
+
+func TestSectionSkipsGeneratedCatalogGuidance(t *testing.T) {
+	home := tempDir(t)
+	guidance := filepath.Join(home, ".config/agent-instructions/compiled/CATALOG_GUIDANCE.md")
+	writeFile(t, guidance, "# Catalog resolved guidance\n", 0o644)
+	writeFile(t, filepath.Join(home, ".config/agent-instructions/compiled/codex-AGENTS.md"), "Rule.\n", 0o644)
+	if code, _, errb := installSection(t, home, "DRY_POLICY", drySource); code != 0 {
+		t.Fatalf("install: %s", errb)
+	}
+	if got := readFile(t, guidance); got != "# Catalog resolved guidance\n" {
+		t.Fatalf("generated guidance changed: %q", got)
+	}
+	code, out, errb := run(t, sectionVars(home), "section", "check", "--name", "DRY_POLICY", "--source", drySource, "--destination", home)
+	if code != 0 {
+		t.Fatalf("check: %s %s", out, errb)
+	}
+}
