@@ -55,7 +55,7 @@ run() {
   err=$(cat "$tmp/err")
 }
 
-has() { printf '%s\n' "$1" | grep -q -- "$2"; }
+has() { grep -q -- "$2" <<<"$1"; }
 lines() { wc -l <notes.txt | tr -d ' '; }
 rows() { awk 'END { print NR - 1 }' .ratchet/results.tsv; }
 last_field() { tail -n 1 .ratchet/results.tsv | cut -f "$1"; }
@@ -141,7 +141,7 @@ rb=$(branch)
 if [ "$rc" -eq 0 ] && has "$out" "^baseline metric=10 spread=0 runs=10,10,10 best=10 floor=0 trial=0/20$"; then
   ok "init measures the baseline (median of 3 runs) and prints it"
 else fails "init baseline"; fi
-if printf '%s\n' "$rb" | grep -Eq '^ratchet/[0-9]{8}-1$'; then
+if grep -Eq '^ratchet/[0-9]{8}-1$' <<<"$rb"; then
   ok "init switches to a new ratchet/<date>-1 branch"
 else fails "init branch name ($rb)"; fi
 if [ -n "$(git ls-files .ratchet/config)" ] && [ -z "$(git ls-files .ratchet/results.tsv)" ] && clean; then
@@ -187,7 +187,7 @@ if [ "$rc" -eq 1 ] && [ "$out" = "discard metric=9 best=8 floor=0 trial=2/20" ] 
   ok "discard: a worse metric resets to the best commit (exit 1)"
 else fails "discard"; fi
 discarded=$(last_field 2)
-if git cat-file -e "$discarded^{commit}" && git show "$discarded:notes.txt" | grep -q extra; then
+if git cat-file -e "$discarded^{commit}" && grep -q extra < <(git show "$discarded:notes.txt"); then
   ok "a discarded candidate stays recoverable by the commit in its row"
 else fails "discarded commit $discarded"; fi
 

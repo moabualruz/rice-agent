@@ -143,10 +143,10 @@ bad() {
   printf '%s\n' "${ERR}" | sed -n '1,6s/^/     err: /p'
 }
 expect_rc() { if [ "${RC}" -eq "$2" ]; then ok "$1"; else bad "$1: exit ${RC}, want $2"; fi; }
-expect_out() { if printf '%s' "${OUT}" | grep -F -q -e "$2"; then ok "$1"; else bad "$1: stdout lacks '$2'"; fi; }
-expect_err() { if printf '%s' "${ERR}" | grep -F -q -e "$2"; then ok "$1"; else bad "$1: stderr lacks '$2'"; fi; }
+expect_out() { if grep -F -q -e "$2" <<<"${OUT}"; then ok "$1"; else bad "$1: stdout lacks '$2'"; fi; }
+expect_err() { if grep -F -q -e "$2" <<<"${ERR}"; then ok "$1"; else bad "$1: stderr lacks '$2'"; fi; }
 refute_all() {
-  if printf '%s\n%s' "${OUT}" "${ERR}" | grep -F -q -e "$2"; then bad "$1: output contains '$2'"; else ok "$1"; fi
+  if grep -F -q -e "$2" < <(printf '%s\n%s' "${OUT}" "${ERR}"); then bad "$1: output contains '$2'"; else ok "$1"; fi
 }
 # expect_jq <description> <jq expression that must be true on stdout>
 expect_jq() {
@@ -303,7 +303,7 @@ expect_out "missing line groups fields by reason" "  missing scorecard, scorecar
 expect_out "missing release is explained" "  missing release_tag, release_date: no GitHub release (HTTP 404)"
 expect_out "retrieved line" "retrieved ${NOW}"
 refute_all "text hides not-requested fields" "not requested"
-if [ "$(printf '%s\n' "${OUT}" | grep -c '^[a-z]')" -eq 4 ]; then ok "one row per candidate plus the retrieved line"; else bad "one row per candidate plus the retrieved line"; fi
+if [ "$(grep -c '^[a-z]' <<<"${OUT}")" -eq 4 ]; then ok "one row per candidate plus the retrieved line"; else bad "one row per candidate plus the retrieved line"; fi
 
 # ---------- varied inputs ----------
 

@@ -219,7 +219,7 @@ if [ "$mode" = script ]; then
   fi
   body=$(cat "$script_file")
   tag="HOST_RUN_EOF_$$_${RANDOM}"
-  while printf '%s\n' "$body" | grep -qxF "$tag"; do
+  while grep -qxF "$tag" <<<"$body"; do
     tag="HOST_RUN_EOF_$$_${RANDOM}${RANDOM}"
   done
   # The body is read whole into a variable and run with eval, so commands in it that read
