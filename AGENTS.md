@@ -16,7 +16,7 @@ CLI; `agent-dry` is a temporary one-release alias to the same implementation.
 
 ## Working rules
 
-- Start implementation work in a `wt` worktree created from freshly fast-forwarded `main`. Preserve history and unrelated work. Never force push or change GitHub visibility; repository rename requires the coordinator step.
+- Start implementation work in a `wt` worktree created from fast-forwarded `main` and land it through a pull request. Preserve history and unrelated work. Never force push or change GitHub visibility (the GitHub repository is `moabualruz/rice-agent`).
 - Enable the hook once per clone: `git config core.hooksPath .githooks` (dash check and gitleaks).
 - No Python in any form. Bash for thin CLI compositions, Go for the `rice-agent` CLI and structured
   or concurrent tools, TypeScript only where the consuming installer already uses it.
@@ -26,8 +26,8 @@ CLI; `agent-dry` is a temporary one-release alias to the same implementation.
 - Never commit secrets. Refer to secrets by name or OpenBao reference only.
 - Generic content only: no CuraOS or other proprietary content. Host addresses and service endpoints
   come from configuration, never from literals in a tool.
-- Find before adding: run `rice-agent find <intent>` and extend an existing tool before creating a
-  new one; create tools only with `rice-agent new` so the duplicate check runs first.
+- Before adding a tool, run `rice-agent find <intent>` and extend an existing tool when one fits; create a
+  new one only with `rice-agent new` so the duplicate check runs first.
 - Every tool ships a manifest, `--help`, documented exit codes and a test; mutating tools declare
   side effects and support `--dry-run`.
 - `policy/dry-policy.md` must begin and end with its `DRY_POLICY` markers; the installer refuses
@@ -35,7 +35,7 @@ CLI; `agent-dry` is a temporary one-release alias to the same implementation.
 
 ## Delivery checks
 
-- `just ci` (vet, test, build, `rice-agent check --all`, dash and secret checks)
+- `just ci`, the merge gate (worktree-doctor, vet, test, build, `rice-agent check --all`, dash and secret checks)
 - `bash tools/check-no-dashes/check-no-dashes --tree`
 - `gitleaks git --no-banner --redact`
 - CI (`.github/workflows/ci.yml`) runs the guards job (dash and secret checks) and the go job (vet,
