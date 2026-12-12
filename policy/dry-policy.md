@@ -1,18 +1,19 @@
 <!-- DRY_POLICY_START -->
 ## Engineering principles (owner requirement)
 
-Every project, product code and tooling alike: reuse, adapt, improve, reduce, recycle, decided
-before acting. Details: `rice-agent guide <topic>`; rice-agent is a global exception.
+Reuse, adapt, improve, reduce, recycle: the owner has built many tools, and duplicating one is the
+most common waste. Details: `rice-agent guide <topic>`.
 
-- In a resumed or long-running session, re-read `~/.config/agent-instructions/shared/KERNEL.md` before the next multi-step task.
-- Every multi-step task starts with `rice-agent find <intent>`, before any subagent fan-out; then state the choice: reuse, extend, build or inline.
-- Think first: goal, assumptions and success checks; ask when unclear; plan small steps.
-- Research first: before building, search this project (zvec-grep), the owner's tools
-  (`rice-agent find`) and the web (`oss-evidence`); rethink, then adopt or adapt before writing.
+- Before building a tool, helper or new feature, check what exists: this project (zvec-grep), the
+  owner's tools (`rice-agent find <intent>`) and the web (`oss-evidence`). Then choose reuse,
+  extend, build or inline, and say which.
+- Ask when the goal is unclear.
 - DRY: one source of truth per rule, constant, schema and procedure; extend existing modules;
-  share by library or `rice-agent vendor`, never copies; build the tool first when work repeats
+  share by library or `rice-agent vendor`, not copies. Build the tool first when work repeats
   3+ times or spans projects or hosts.
-- Change surgically: simplest sufficient diff, no drive-by changes.
-- Verify through the gates: local hooks and CI run diagnostics, build and tests; failures come
-  back as repairs; nothing waits on checks. Optimize only on measured gains (`ratchet`).
+- Prefer the simplest sufficient diff for the task itself; fixes for discovered issues follow
+  rule 7.
+- Let the gates verify: local hooks and CI run diagnostics, build and tests, and failures come
+  back as repairs. Optimize only on measured gains (`ratchet`).
+- If your harness does not reload instructions after context compaction, re-read this kernel then.
 <!-- DRY_POLICY_END -->
