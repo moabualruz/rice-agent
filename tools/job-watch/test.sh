@@ -89,7 +89,7 @@ expect_rc "wait with a bad --timeout is a usage error" 2
 
 # start --dry-run changes nothing
 run start --name dry --dry-run -- sleep 30
-if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'dry run: would start' && [ ! -e "$(jdir dry)" ]; then
+if [ "$rc" -eq 0 ] && grep -q 'dry run: would start' <<<"$out" && [ ! -e "$(jdir dry)" ]; then
   ok "start --dry-run prints the plan and creates nothing"
 else
   bad "start --dry-run" "rc=$rc out=$out"
@@ -113,7 +113,7 @@ done
 if [ "$(ps -o pgid= -p "$pid" | tr -d '[:space:]')" = "$pgid" ]; then ok "recorded pgid matches ps"; else bad "pgid matches ps"; fi
 
 run wait sleeper --timeout 1
-if [ "$rc" -eq 4 ] && [ "$(field state)" = running ] && printf '%s' "$out" | grep -q 'hello-from-job'; then
+if [ "$rc" -eq 4 ] && [ "$(field state)" = running ] && grep -q 'hello-from-job' <<<"$out"; then
   ok "wait --timeout 1 on a running job exits 4 and shows the log tail"
 else
   bad "wait timeout" "rc=$rc out=$out err=$err"
@@ -121,7 +121,7 @@ fi
 run status sleeper
 if [ "$rc" -eq 0 ] && [ "$(field state)" = running ]; then ok "status reports running"; else bad "status running" "rc=$rc out=$out"; fi
 run start --name sleeper -- true
-if [ "$rc" -eq 1 ] && printf '%s' "$err" | grep -q 'still running'; then ok "start refuses a name that is still running"; else bad "start refuse" "rc=$rc err=$err"; fi
+if [ "$rc" -eq 1 ] && grep -q 'still running' <<<"$err"; then ok "start refuses a name that is still running"; else bad "start refuse" "rc=$rc err=$err"; fi
 
 # exit code capture
 "$TOOL" start --name good -- bash -c 'echo fine' >/dev/null
@@ -129,7 +129,7 @@ run wait good --timeout 10
 if [ "$rc" -eq 0 ] && [ "$(field state)" = exited ] && [ "$(field exit)" = 0 ]; then ok "wait returns 0 for a job that exits 0"; else bad "wait 0" "rc=$rc out=$out"; fi
 "$TOOL" start --name failing -- bash -c 'echo oops >&2; exit 7' >/dev/null
 run wait failing --timeout 10
-if [ "$rc" -eq 7 ] && [ "$(field exit)" = 7 ] && printf '%s' "$out" | grep -q oops; then ok "wait returns the job's exit status 7 and stderr is logged"; else bad "wait 7" "rc=$rc out=$out"; fi
+if [ "$rc" -eq 7 ] && [ "$(field exit)" = 7 ] && grep -q oops <<<"$out"; then ok "wait returns the job's exit status 7 and stderr is logged"; else bad "wait 7" "rc=$rc out=$out"; fi
 run status failing
 expect_rc "status of a job that exited non-zero exits 1" 1
 "$TOOL" start --name missing -- /nonexistent/command >/dev/null
@@ -143,15 +143,15 @@ expect_rc "start replaces a finished job of the same name" 0
 "$TOOL" start --name noisy -- bash -c 'i=1; while [ $i -le 500 ]; do echo line$i; i=$((i + 1)); done' >/dev/null
 "$TOOL" wait noisy --timeout 10 >/dev/null
 run status noisy --tail 5
-tail_lines=$(printf '%s\n' "$out" | grep -c '^line' || true)
-if [ "$rc" -eq 0 ] && [ "$tail_lines" -eq 5 ] && printf '%s\n' "$out" | tail -n1 | grep -qx 'line500' &&
-  printf '%s' "$out" | grep -q 'last 5 of 500 lines'; then
+tail_lines=$(grep -c '^line' <<<"$out" || true)
+if [ "$rc" -eq 0 ] && [ "$tail_lines" -eq 5 ] && grep -qx 'line500' < <(tail -n1 <<<"$out") &&
+  grep -q 'last 5 of 500 lines' <<<"$out"; then
   ok "status --tail 5 prints only the last 5 of 500 log lines"
 else
   bad "log tail" "lines=$tail_lines out=$out"
 fi
 run status noisy
-tail_lines=$(printf '%s\n' "$out" | grep -c '^line' || true)
+tail_lines=$(grep -c '^line' <<<"$out" || true)
 if [ "$tail_lines" -eq 20 ]; then ok "status defaults to the last 20 log lines"; else bad "default tail" "lines=$tail_lines"; fi
 run status noisy --tail 500 --max-bytes 30
 log_bytes=$(printf '%s\n' "$out" | sed -n '/^log: /,$p' | sed 1d | wc -c | tr -d '[:space:]')
@@ -162,13 +162,13 @@ if [ "$log_bytes" -le 31 ]; then ok "--max-bytes caps the printed log ($log_byte
 reuse_pid=$(cat "$(jdir reuse)/pid")
 printf 'Thu Jan 1 00:00:00 1970\n' >"$(jdir reuse)/birth"
 run status reuse
-if [ "$rc" -eq 1 ] && [ "$(field state)" = lost ] && printf '%s' "$out" | grep -q 'belongs to another process'; then
+if [ "$rc" -eq 1 ] && [ "$(field state)" = lost ] && grep -q 'belongs to another process' <<<"$out"; then
   ok "status never reports a PID with a different birth time as the job"
 else
   bad "pid reuse status" "rc=$rc out=$out"
 fi
 run stop reuse
-if [ "$rc" -eq 0 ] && kill -0 "$reuse_pid" 2>/dev/null && printf '%s' "$out" | grep -q 'no signal sent'; then
+if [ "$rc" -eq 0 ] && kill -0 "$reuse_pid" 2>/dev/null && grep -q 'no signal sent' <<<"$out"; then
   ok "stop does not signal a PID whose birth time differs"
 else
   bad "pid reuse stop" "rc=$rc out=$out"
@@ -189,14 +189,14 @@ while [ "$(group_count "$gpid")" -lt 4 ] && [ "$i" -lt 50 ]; do
 done
 members=$(group_count "$gpid")
 run stop grp --dry-run
-if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'dry run: would send SIGTERM' && [ "$(group_count "$gpid")" -eq "$members" ]; then
+if [ "$rc" -eq 0 ] && grep -q 'dry run: would send SIGTERM' <<<"$out" && [ "$(group_count "$gpid")" -eq "$members" ]; then
   ok "stop --dry-run sends nothing"
 else
   bad "stop --dry-run" "rc=$rc out=$out"
 fi
 run stop grp
 if [ "$rc" -eq 0 ] && [ "$members" -ge 4 ] && [ "$(group_count "$gpid")" -eq 0 ] && kill -0 "$outsider" 2>/dev/null &&
-  [ "$(field exit)" = 143 ] && printf '%s' "$out" | grep -q 'stopped: SIGTERM'; then
+  [ "$(field exit)" = 143 ] && grep -q 'stopped: SIGTERM' <<<"$out"; then
   ok "stop terminates all $members processes in the group, exit 143, outsider untouched"
 else
   bad "stop group" "rc=$rc members=$members left=$(group_count "$gpid") out=$out"
@@ -205,14 +205,14 @@ kill "$outsider" 2>/dev/null || true
 wait "$outsider" 2>/dev/null || true
 outsider=""
 run stop grp
-if [ "$rc" -eq 0 ] && printf '%s' "$out" | grep -q 'nothing to stop'; then ok "stop of a finished job is a no-op"; else bad "stop no-op" "rc=$rc out=$out"; fi
+if [ "$rc" -eq 0 ] && grep -q 'nothing to stop' <<<"$out"; then ok "stop of a finished job is a no-op"; else bad "stop no-op" "rc=$rc out=$out"; fi
 
 # a job that ignores SIGTERM is killed after the grace period
 "$TOOL" start --name stubborn -- bash -c 'trap "" TERM; sleep 60' >/dev/null
 spgid=$(cat "$(jdir stubborn)/pgid")
 sleep 0.3
 run stop stubborn --grace 1
-if [ "$rc" -eq 0 ] && [ "$(group_count "$spgid")" -eq 0 ] && printf '%s' "$out" | grep -q 'stopped: SIGKILL'; then
+if [ "$rc" -eq 0 ] && [ "$(group_count "$spgid")" -eq 0 ] && grep -q 'stopped: SIGKILL' <<<"$out"; then
   ok "stop escalates to SIGKILL after --grace"
 else
   bad "stop escalation" "rc=$rc out=$out"
@@ -223,14 +223,14 @@ fi
 "$TOOL" wait leaver --timeout 10 >/dev/null
 lpgid=$(cat "$(jdir leaver)/pgid")
 run status leaver
-if printf '%s' "$out" | grep -q 'processes still in group'; then ok "status reports processes left in the group"; else bad "leftover status" "$out"; fi
+if grep -q 'processes still in group' <<<"$out"; then ok "status reports processes left in the group"; else bad "leftover status" "$out"; fi
 run stop leaver
 if [ "$rc" -eq 0 ] && [ "$(group_count "$lpgid")" -eq 0 ]; then ok "stop ends processes the job left in its group"; else bad "leftover stop" "rc=$rc out=$out"; fi
 
 # list
 run list
-if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q '^NAME' && printf '%s\n' "$out" | grep -Eq '^sleeper +running' &&
-  printf '%s\n' "$out" | grep -Eq '^failing +exited +7'; then
+if [ "$rc" -eq 0 ] && grep -q '^NAME' <<<"$out" && grep -Eq '^sleeper +running' <<<"$out" &&
+  grep -Eq '^failing +exited +7' <<<"$out"; then
   ok "list shows each job with state and exit code"
 else
   bad "list" "$out"

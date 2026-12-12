@@ -137,9 +137,9 @@ expect_rc "missing script file is a usage error" 2
 
 # setup failures
 AGENT_DRY_CONFIG="$tmp/nope.json" run bashbox -- true
-if [ "$rc" -eq 3 ] && printf '%s' "$err" | grep -q 'config not found'; then ok "missing config exits 3"; else bad "missing config" "rc=$rc err=$err"; fi
+if [ "$rc" -eq 3 ] && grep -q 'config not found' <<<"$err"; then ok "missing config exits 3"; else bad "missing config" "rc=$rc err=$err"; fi
 run nosuchhost -- true
-if [ "$rc" -eq 3 ] && printf '%s' "$err" | grep -q "unknown host 'nosuchhost'"; then ok "unknown host exits 3"; else bad "unknown host" "rc=$rc err=$err"; fi
+if [ "$rc" -eq 3 ] && grep -q "unknown host 'nosuchhost'" <<<"$err"; then ok "unknown host exits 3"; else bad "unknown host" "rc=$rc err=$err"; fi
 run badbox -- true
 expect_rc "ssh target with a leading dash exits 3" 3
 
@@ -169,7 +169,7 @@ done
 
 # fish fixture: the dry run shows the only remote string is bash -s
 run fishbox --dry-run -- echo "it's" '$HOME'
-if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -qF "'bash -s'" && printf '%s\n' "$out" | grep -qF 'login shell fish'; then
+if [ "$rc" -eq 0 ] && grep -qF "'bash -s'" <<<"$out" && grep -qF 'login shell fish' <<<"$out"; then
   ok "fish host dry run sends only 'bash -s' to the login shell"
 else
   bad "fish dry run" "$out"
@@ -183,7 +183,7 @@ expect_rc "remote false returns 1" 1
 
 # ssh 255 maps to 3
 STUB_SSH_EXIT=255 run bashbox -- true
-if [ "$rc" -eq 3 ] && printf '%s' "$err" | grep -q 'connection failed' && printf '%s' "$err" | grep -q 'Connection refused'; then
+if [ "$rc" -eq 3 ] && grep -q 'connection failed' <<<"$err" && grep -q 'Connection refused' <<<"$err"; then
   ok "ssh exit 255 becomes exit 3 with a connection failed message"
 else
   bad "255 mapping" "rc=$rc err=$err"
@@ -252,7 +252,7 @@ printf 'if then fi\n' >"$tmp/broken.sh"
 before=$(calls)
 run bashbox --script "$tmp/broken.sh"
 after=$(calls)
-if [ "$rc" -eq 1 ] && [ "$before" = "$after" ] && printf '%s' "$err" | grep -q 'bash -n failed'; then
+if [ "$rc" -eq 1 ] && [ "$before" = "$after" ] && grep -q 'bash -n failed' <<<"$err"; then
   ok "--script syntax error exits 1 without contacting the host"
 else
   bad "--script syntax error" "rc=$rc calls $before -> $after err=$err"
@@ -269,13 +269,13 @@ else
 fi
 run bashbox -- seq 1 10000
 shown=$(wc -c <"$tmp/out" | tr -d '[:space:]')
-if [ "$shown" -le 20000 ] && printf '%s' "$err" | grep -q 'cut to the last'; then ok "default bound is 20000 bytes"; else bad "default bound" "shown=$shown"; fi
+if [ "$shown" -le 20000 ] && grep -q 'cut to the last' <<<"$err"; then ok "default bound is 20000 bytes"; else bad "default bound" "shown=$shown"; fi
 run bashbox --tail 3 -- seq 1 2000
 if [ "$out" = "1998
 1999
-2000" ] && printf '%s' "$err" | grep -q 'full stdout'; then ok "--tail 3 prints the last 3 lines"; else bad "--tail" "out=$out"; fi
+2000" ] && grep -q 'full stdout' <<<"$err"; then ok "--tail 3 prints the last 3 lines"; else bad "--tail" "out=$out"; fi
 run bashbox --max-bytes 50 -- bash -c 'seq 1 2000 >&2'
-if [ "$rc" -eq 0 ] && [ -z "$out" ] && printf '%s' "$err" | grep -q 'full stderr'; then ok "stderr is bounded separately"; else bad "stderr bound" "out=$out"; fi
+if [ "$rc" -eq 0 ] && [ -z "$out" ] && grep -q 'full stderr' <<<"$err"; then ok "stderr is bounded separately"; else bad "stderr bound" "out=$out"; fi
 rm -rf "${TMPDIR:?}"/*
 run bashbox -- seq 1 5
 if [ -z "$err" ] && [ -z "$(ls "$TMPDIR")" ]; then ok "small output leaves no temporary files"; else bad "temp cleanup" "err=$err tmp=$(ls "$TMPDIR")"; fi
@@ -285,8 +285,8 @@ before=$(calls)
 run bashbox --dry-run --timeout 30 -- printf '%s\n' 'a b'
 after=$(calls)
 if [ "$rc" -eq 0 ] && [ "$before" = "$after" ] &&
-  printf '%s\n' "$out" | grep -qF "invocation: ssh -T -o BatchMode=yes -o ConnectTimeout=10 -- tester@stub-bash 'bash -s' < script" &&
-  printf '%s\n' "$out" | grep -qF "printf %s\\\\n a\\ b </dev/null"; then
+  grep -qF "invocation: ssh -T -o BatchMode=yes -o ConnectTimeout=10 -- tester@stub-bash 'bash -s' < script" <<<"$out" &&
+  grep -qF "printf %s\\\\n a\\ b </dev/null" <<<"$out"; then
   ok "--dry-run prints the invocation and the script without running ssh"
 else
   bad "--dry-run" "rc=$rc calls $before -> $after out=$out"
@@ -298,7 +298,7 @@ expect_rc "--dry-run still runs bash -n" 1
 start=$SECONDS
 run bashbox --timeout 1 -- sleep 5
 elapsed=$((SECONDS - start))
-if [ "$rc" -eq 124 ] && [ "$elapsed" -le 3 ] && tail -n1 "$STUB_SSH_LOG" | grep -qF '[ConnectTimeout=1]'; then
+if [ "$rc" -eq 124 ] && [ "$elapsed" -le 3 ] && grep -qF '[ConnectTimeout=1]' < <(tail -n1 "$STUB_SSH_LOG"); then
   ok "--timeout 1 stops a 5s command with exit 124 (${elapsed}s)"
 else
   bad "--timeout" "rc=$rc elapsed=$elapsed err=$err"
@@ -306,7 +306,7 @@ fi
 
 # --list
 run --list
-if [ "$rc" -eq 0 ] && printf '%s\n' "$out" | grep -q '^fishbox' && printf '%s\n' "$out" | grep -q '^bashbox'; then ok "--list prints configured hosts"; else bad "--list" "$out"; fi
+if [ "$rc" -eq 0 ] && grep -q '^fishbox' <<<"$out" && grep -q '^bashbox' <<<"$out"; then ok "--list prints configured hosts"; else bad "--list" "$out"; fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" -eq 0 ]
