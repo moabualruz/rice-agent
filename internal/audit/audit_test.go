@@ -122,11 +122,29 @@ func setup(t *testing.T, mtimes map[string]time.Time) *fixture {
 		},
 		"repos": []string{testdata(t, "repos", "repo-a"), testdata(t, "repos", "repo-b"), testdata(t, "repos", "repo-c"), testdata(t, "repos", "repo-d")},
 	})
+	stateDir := filepath.Join(tmp, "state")
+	if err := os.MkdirAll(stateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(testdata(t, "state")); err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				continue
+			}
+			raw, err := os.ReadFile(filepath.Join(testdata(t, "state"), e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(stateDir, e.Name()), raw, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	f.vars = map[string]string{
 		"HOME":             f.home,
 		"AGENT_DRY_ROOT":   f.root,
 		"AGENT_DRY_CONFIG": f.config,
-		"AGENT_DRY_STATE":  testdata(t, "state"),
+		"AGENT_DRY_STATE":  stateDir,
 	}
 	return f
 }
