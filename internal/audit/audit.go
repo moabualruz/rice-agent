@@ -155,7 +155,8 @@ func run(env *cli.Env) int {
 	if localHost == "" {
 		localHost, _ = os.Hostname()
 	}
-	c, info := collectTranscripts(files, cutoff, tools, cfg.Hosts, localHost, warn)
+	tc := newTranscriptCache(paths.StateDir(env.Getenv), tools, cfg.Hosts, localHost)
+	c, info := collectTranscripts(files, cutoff, tools, cfg.Hosts, localHost, tc, warn)
 	info.NotRead = notRead
 	hermesInfo, hermesNotRead := collectHermes(c, cutoff, remainingFiles(*maxFiles, len(files)), warn)
 	addTranscriptInfo(&info, hermesInfo)
@@ -175,7 +176,17 @@ func run(env *cli.Env) int {
 	if usageNotRead > 0 {
 		warn("60-day usage incomplete: %d transcripts not read (--max-files)", usageNotRead)
 	}
-	usage, _ := collectTranscripts(usageFiles, usageCutoff, tools, cfg.Hosts, localHost, warn)
+	usage, _ := collectTranscripts(usageFiles, usageCutoff, tools, cfg.Hosts, localHost, tc, warn)
+	if tc != nil {
+		active := make(map[string]bool, len(files)+len(usageFiles))
+		for _, f := range files {
+			active[cacheKey(f.path)] = true
+		}
+		for _, f := range usageFiles {
+			active[cacheKey(f.path)] = true
+		}
+		tc.prune(active)
+	}
 	_, hermesUsageNotRead := collectHermes(usage, usageCutoff, remainingFiles(*maxFiles, len(usageFiles)), warn)
 	if hermesUsageNotRead > 0 {
 		warn("60-day usage incomplete: %d Hermes sessions not read (--max-files)", hermesUsageNotRead)
@@ -319,26 +330,35 @@ func collectHermes(c *collector, cutoff time.Time, maxFiles int, warn func(strin
 	return info, notRead
 }
 
-func collectTranscripts(files []transcript, cutoff time.Time, tools []*manifest.Tool, hosts map[string]paths.Host, localHost string, warn func(string, ...any)) (*collector, transcriptInfo) {
+func collectTranscripts(files []transcript, cutoff time.Time, tools []*manifest.Tool, hosts map[string]paths.Host, localHost string, tc *transcriptCache, warn func(string, ...any)) (*collector, transcriptInfo) {
 	c := newCollector(tools, hosts, warn)
 	info := transcriptInfo{}
 	for _, f := range files {
 		session := f.harness + ":" + f.session
-		add := func(ev event) {
-			ev.host = c.commandHost(ev.cmd, localHost)
-			c.add(session, ev)
-		}
-		var scanErr error
-		if f.harness == "codex" {
-			scanErr = scanCodexFile(f.path, cutoff, add)
+		cf, hit := tc.load(f)
+		if hit {
+			tc.hits++
 		} else {
-			scanErr = scanFile(f.path, cutoff, add, c.wantResult, c.result)
+			if tc != nil {
+				tc.misses++
+			}
+			var scanErr error
+			cf, scanErr = scanAndClassify(f, c, localHost)
+			if scanErr != nil {
+				info.Unreadable++
+				warn("transcript %s: %v", filepath.Base(f.path), scanErr)
+				continue
+			}
+			if tc != nil {
+				cf.ConfigHash = tc.configHash
+				tc.save(cf)
+			}
 		}
-		c.endFile()
-		if scanErr != nil {
-			info.Unreadable++
-			warn("transcript %s: %v", filepath.Base(f.path), scanErr)
-			continue
+		for _, ce := range cf.Events {
+			if ce.At != nil && !ce.At.IsZero() && ce.At.Before(cutoff) {
+				continue
+			}
+			c.addCached(session, f.harness, ce)
 		}
 		info.Files++
 		if f.subagent {

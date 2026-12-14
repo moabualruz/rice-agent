@@ -44,11 +44,13 @@ type pendingCall struct {
 
 // collector folds tool_use events into the metric counters. It keeps no command text.
 type collector struct {
-	tools    []*toolStat
-	hosts    []*hostStat
-	seen     map[string]bool
-	sessions map[string]*sessionState
-	pending  map[string]pendingCall
+	tools      []*toolStat
+	toolByName map[string]*toolStat
+	hosts      []*hostStat
+	hostByName map[string]*hostStat
+	seen       map[string]bool
+	sessions   map[string]*sessionState
+	pending    map[string]pendingCall
 
 	toolUses, bashCommands, duplicates int
 	findCommands                       int
@@ -66,6 +68,8 @@ type collector struct {
 
 func newCollector(tools []*manifest.Tool, hosts map[string]paths.Host, warn func(string, ...any)) *collector {
 	c := &collector{
+		toolByName:        map[string]*toolStat{},
+		hostByName:        map[string]*hostStat{},
 		seen:              map[string]bool{},
 		sessions:          map[string]*sessionState{},
 		pending:           map[string]pendingCall{},
@@ -86,6 +90,7 @@ func newCollector(tools []*manifest.Tool, hosts map[string]paths.Host, warn func
 			ts.replaces = append(ts.replaces, re)
 		}
 		c.tools = append(c.tools, ts)
+		c.toolByName[t.Name] = ts
 	}
 	names := make([]string, 0, len(hosts))
 	for n := range hosts {
@@ -100,7 +105,9 @@ func newCollector(tools []*manifest.Tool, hosts map[string]paths.Host, warn func
 		if n == "" && addr == "" {
 			continue
 		}
-		c.hosts = append(c.hosts, &hostStat{name: n, re: hostRe(n, addr), sessions: map[string]bool{}})
+		hs := &hostStat{name: n, re: hostRe(n, addr), sessions: map[string]bool{}}
+		c.hosts = append(c.hosts, hs)
+		c.hostByName[n] = hs
 	}
 	return c
 }
@@ -226,6 +233,113 @@ func (c *collector) result(r result) {
 	for _, i := range p.tools {
 		c.tools[i].okSess[p.session] = true
 	}
+}
+
+// addCached folds one pre-classified, redacted event from the per-file transcript cache.
+func (c *collector) addCached(session, harness string, ce cachedEvent) {
+	if ce.ID != "" {
+		if c.seen[ce.ID] {
+			c.duplicates++
+			return
+		}
+		c.seen[ce.ID] = true
+	}
+	c.toolUses++
+	st := c.state(session)
+	if !ce.IsBash {
+		if ce.Mutated {
+			st.mutated = true
+		}
+		return
+	}
+	c.bashCommands++
+	c.countCachedCommandUsage(harness, ce)
+
+	if ce.IsFind {
+		c.findCommands++
+		if !st.mutated {
+			st.lookupFirst = true
+		}
+	}
+	if ce.Mutated {
+		st.mutated = true
+	}
+	if ce.IsMerge {
+		st.merges++
+	}
+	if ce.IsLifecycle {
+		st.lifecycle++
+		c.lifecycleTotal++
+	}
+	if ce.IsHostRun {
+		c.hostRun++
+	}
+	if len(ce.SSHHosts) > 0 {
+		touched := false
+		for _, name := range ce.SSHHosts {
+			if h, ok := c.hostByName[name]; ok {
+				h.commands++
+				h.sessions[session] = true
+				touched = true
+			}
+		}
+		if touched {
+			c.sshCommands++
+			c.sshSess[session] = true
+		}
+	}
+	if ce.IsBaoLogin {
+		c.baoLogins++
+		c.baoSess[session] = true
+	}
+	if ce.IsBaoRun {
+		c.baoRun++
+	}
+	for _, name := range ce.InvokedTools {
+		if t, ok := c.toolByName[name]; ok {
+			t.invocations++
+			t.invokedSess[session] = true
+		}
+	}
+	for _, name := range ce.InlineTools {
+		if t, ok := c.toolByName[name]; ok {
+			t.inline++
+			t.inlineSess[session] = true
+		}
+	}
+	for _, name := range ce.OKTools {
+		if t, ok := c.toolByName[name]; ok {
+			t.okSess[session] = true
+		}
+	}
+}
+
+func (c *collector) countCachedCommandUsage(harness string, ce cachedEvent) {
+	if ce.CmdUsage == (commandCounts{}) {
+		return
+	}
+	day := "unknown"
+	if ce.At != nil && !ce.At.IsZero() {
+		day = ce.At.Format("2006-01-02")
+	}
+	host := ce.Host
+	if host == "" {
+		host = "unknown"
+	}
+	if harness == "" {
+		harness = "unknown"
+	}
+	c.commandsByDay[day] = addCommandCounts(c.commandsByDay[day], ce.CmdUsage)
+	c.commandsByHost[host] = addCommandCounts(c.commandsByHost[host], ce.CmdUsage)
+	c.commandsByHarness[harness] = addCommandCounts(c.commandsByHarness[harness], ce.CmdUsage)
+}
+
+func addCommandCounts(a, b commandCounts) commandCounts {
+	a.Find += b.Find
+	a.New += b.New
+	a.Check += b.Check
+	a.Guide += b.Guide
+	return a
 }
 
 // endFile drops invocations whose result never appeared; they count as invoked, not as successful.

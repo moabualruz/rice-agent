@@ -21,6 +21,7 @@ type transcript struct {
 	subagent bool
 	harness  string
 	mtime    time.Time
+	size     int64
 }
 
 // discover lists <dir>/*/*.jsonl (main sessions) and <dir>/*/*/subagents/*.jsonl modified at or
@@ -94,6 +95,7 @@ func candidate(dir string, e os.DirEntry, cutoff time.Time, sub bool) (transcrip
 		subagent: sub,
 		harness:  "claude",
 		mtime:    info.ModTime(),
+		size:     info.Size(),
 	}, true
 }
 
@@ -246,6 +248,7 @@ func discoverCodex(dir string, cutoff time.Time) ([]transcript, error) {
 			session: strings.TrimSuffix(entry.Name(), ".jsonl"),
 			harness: "codex",
 			mtime:   info.ModTime(),
+			size:    info.Size(),
 		})
 		return nil
 	})
