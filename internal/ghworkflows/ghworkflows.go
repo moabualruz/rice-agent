@@ -1,6 +1,7 @@
 // Package ghworkflows holds the repository's GitHub Actions files to the public-repository policy:
 // only GitHub-hosted runners, no trigger that runs base-repository code on fork input, no
-// reusable workflows, read-only permissions and no secrets. The YAML is parsed, so quoted keys and
+// reusable workflows, read-only permissions except for version-tag publication, and no secrets.
+// The YAML is parsed, so quoted keys and
 // flow-style mappings are judged the same as block style. A workflow that truly needs more should
 // change this policy on purpose, in review.
 package ghworkflows
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -53,7 +55,7 @@ func Files(root string) ([]string, error) {
 	return out, nil
 }
 
-// Check returns one message per policy violation in the workflow or action file at path.
+// Check takes a repository-relative path and returns one message per policy violation.
 func Check(path string, data []byte) []string {
 	var v []string
 	add := func(format string, a ...any) { v = append(v, path+": "+fmt.Sprintf(format, a...)) }
@@ -113,13 +115,23 @@ func Check(path string, data []byte) []string {
 			add("job %s calls a reusable workflow, which is not allowed", name)
 		}
 		if perms, present := job["permissions"]; present {
-			checkPermissions(perms, "job "+name, add)
+			if !releasePublisher(path, name, top["on"], job) {
+				checkPermissions(perms, "job "+name, add)
+			}
 		} else if !workflowPerms {
 			add("job %s has no permissions and the workflow sets none", name)
 		}
 		checkRunsOn(name, job["runs-on"], add)
 	}
 	return v
+}
+
+func releasePublisher(path, name string, on any, job map[string]any) bool {
+	return filepath.ToSlash(path) == ".github/workflows/release.yml" &&
+		name == "publish" && job["needs"] == "build" &&
+		reflect.DeepEqual(on, map[string]any{
+			"push": map[string]any{"tags": []any{"v[0-9]+.[0-9]+.[0-9]+"}},
+		}) && reflect.DeepEqual(job["permissions"], map[string]any{"contents": "write"})
 }
 
 func checkRunsOn(job string, runsOn any, add func(string, ...any)) {
