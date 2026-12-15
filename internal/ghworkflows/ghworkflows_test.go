@@ -51,8 +51,39 @@ func TestRepositoryWorkflows(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, v := range Check(f, data) {
+		rel, err := filepath.Rel(root, f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, v := range Check(rel, data) {
 			t.Errorf("%s", v)
+		}
+	}
+}
+
+func TestReleaseWriteIsTagOnly(t *testing.T) {
+	const path = ".github/workflows/release.yml"
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(Check(".github/workflows/other.yml", data)) == 0 {
+		t.Fatal("write allowed outside release.yml")
+	}
+	for old, replacement := range map[string]string{
+		"  publish:":            "  other:",
+		"needs: build":          "needs: other",
+		"contents: read":        "contents: write",
+		"contents: write":       "contents: write\n      issues: write",
+		"  push:":               "  pull_request:\n  push:",
+		"    tags:":             "    branches: [main]\n    tags:",
+		"v[0-9]+.[0-9]+.[0-9]+": "*",
+		"github.token":          "secrets.PUBLISH",
+		"ubuntu-latest":         "self-hosted",
+	} {
+		changed := strings.Replace(string(data), old, replacement, 1)
+		if changed == string(data) || len(Check(path, []byte(changed))) == 0 {
+			t.Errorf("expected refusal when replacing %q with %q", old, replacement)
 		}
 	}
 }
