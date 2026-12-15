@@ -53,7 +53,7 @@ func TestVendorCopiesWithChecksumsAndDetectsDrift(t *testing.T) {
 	if err := json.Unmarshal([]byte(readFile(t, filepath.Join(repo, ".agent-dry", "vendor.json"))), &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Schema != "vendor/v1" || m.Source != "moabualruz/agent-dry" || !strings.HasPrefix(m.Ref, "bundle-") || len(m.Files) != 2 ||
+	if m.Schema != "vendor/v1" || m.Source != "moabualruz/rice-agent" || !strings.HasPrefix(m.Ref, "bundle-") || len(m.Files) != 2 ||
 		m.Files[0].Path != "scripts/check.sh" || m.Files[0].Tool != "dfx-active" || m.Files[1].Path != "tools/dfx-hello/dfx-hello" {
 		t.Fatalf("vendor.json: %+v", m)
 	}
@@ -82,6 +82,17 @@ func TestVendorCopiesWithChecksumsAndDetectsDrift(t *testing.T) {
 	}
 	if code, out, _ := run(t, vars, "vendor", "--check", repo); code != 0 || !strings.Contains(out, "vendor check: 2 file(s) clean") {
 		t.Fatalf("clean check: %d %q", code, out)
+	}
+
+	manifest := filepath.Join(repo, VendorDir, VendorJSON)
+	current := readFile(t, manifest)
+	legacy := strings.Replace(current, m.Source, "moabualruz/agent-dry", 1)
+	writeFile(t, manifest, legacy, 0o644)
+	if code, _, errb := run(t, vars, "vendor", "--check", repo); code != 0 || readFile(t, manifest) != legacy {
+		t.Fatalf("legacy check must be read-only: %d %s", code, errb)
+	}
+	if code, out, errb := run(t, vars, "vendor", "dfx-hello", "--into", repo); code != 0 || out != ".agent-dry/vendor.json\n" || readFile(t, manifest) != current {
+		t.Fatalf("refresh source only: %d %q %s", code, out, errb)
 	}
 
 	// Drift: the tool moved on in the root.

@@ -46,7 +46,7 @@ Example: rice-agent vendor check-no-dashes --into . --as scripts/check-no-dashes
 // Vendor manifest constants.
 const (
 	VendorSchema = "vendor/v1"
-	VendorSource = "moabualruz/agent-dry"
+	VendorSource = "moabualruz/rice-agent"
 	VendorDir    = ".agent-dry"
 	VendorJSON   = "vendor.json"
 	VendorSums   = "SHA256SUMS"
