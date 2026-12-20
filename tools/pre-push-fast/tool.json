@@ -1,0 +1,46 @@
+{
+  "schema": "tool/v1",
+  "name": "pre-push-fast",
+  "summary": "Use when a push needs quick checks on what it changes; CI stays the gate.",
+  "intents": [
+    "fast pre-push checks",
+    "check changed files before push",
+    "gofmt and shell syntax gate",
+    "pre-push secret and dash scan"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "pre-push-fast",
+  "language": "bash",
+  "side_effects": "read",
+  "exit_codes": {
+    "0": "no finding",
+    "1": "finding, or the changes could not be determined (fails closed)",
+    "2": "usage error",
+    "3": "git is not installed"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "git >= 2.28"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "git-canonical-gate",
+      "reason": "quick checks on the changes; git-canonical-gate runs the whole gate"
+    },
+    {
+      "tool": "check-no-dashes",
+      "reason": "calls the dash check as one of several checks on a push"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-20",
+    "builder": "claude-opus-5-5",
+    "task": "rice-kb:.scratch/rice-products-ci-speed/issues/01-faster-gates-and-fast-pre-push.md"
+  }
+}

@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# Tests for affected-go-packages in scratch modules with a real Go toolchain. Run: bash test.sh
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+tool="$here/affected-go-packages"
+for name in $(git rev-parse --local-env-vars); do unset "$name"; done
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GIT_CONFIG_GLOBAL=/dev/null
+export GOWORK=off GOFLAGS='' GOPROXY=off CGO_ENABLED=0 GOOS='' GOARCH=''
+mkdir "$tmp/repo" "$tmp/bin"
+cd "$tmp/repo"
+put() { mkdir -p "$(dirname "$1")"; printf '%b' "$2" > "$1"; }
+# core <- mid <- top; only the tests of "intest" and "extest" import core; "winonly" imports core on Windows only,
+# "tagged" only with the tag gate; "assets" embeds a file; "reader" and "runner" are for the map; "alone" is unrelated.
+put go.mod 'module example.test/m\n\ngo 1.24\n'
+put core/core.go 'package core\n\nconst C = 1\n'
+put core/core_test.go 'package core\n'
+put core/testdata/in/a.txt 'x'
+put mid/mid.go 'package mid\n\nimport "example.test/m/core"\n\nconst C = core.C\n'
+put top/top.go 'package top\n\nimport "example.test/m/mid"\n\nconst C = mid.C\n'
+put intest/a.go 'package intest\n'
+put intest/a_test.go 'package intest\n\nimport _ "example.test/m/mid"\n'
+put extest/a.go 'package extest\n'
+put extest/a_test.go 'package extest_test\n\nimport _ "example.test/m/core"\n'
+put useintest/a.go 'package useintest\n\nimport _ "example.test/m/intest"\n'
+put winonly/a.go 'package winonly\n'
+put winonly/a_windows.go 'package winonly\n\nimport _ "example.test/m/core"\n'
+put tagged/a.go 'package tagged\n'
+put tagged/b.go '//go:build gate\n\npackage tagged\n\nimport _ "example.test/m/core"\n'
+put assets/a.go 'package assets\n\nimport _ "embed"\n\n//go:embed web/x.html\nvar X string\n'
+put assets/web/x.html 'x'
+put reader/a.go 'package reader\n'
+put runner/a.go 'package runner\n'
+put alone/a.go 'package alone\n'
+put docs/a.md 'x'
+put scripts/gate.sh 'x'
+git init -q -b main . && git add -A && git commit -qm base
+base="$(git rev-parse HEAD)"
+map="$tmp/map.json"
+cat > "$map" <<'M'
+{"builds": [{"goos": "linux"}, {"goos": "windows"}, {"goos": "linux", "tags": "gate"}],
+ "all": ["scripts/gate\\.sh"], "ignore": ["docs/.*"],
+ "reads": [{"package": "./reader", "paths": ["docs/matrix\\.md", "schemas/.*"]}],
+ "runs": [{"package": "./runner", "packages": ["./top"]}]}
+M
+fails=0
+check() { # name want got
+  if [ "$2" = "$3" ]; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n  want %s\n  got  %s\n' "$1" "$2" "$3"; fails=$((fails + 1)); fi
+}
+start() { git checkout -q --detach "$base"; }
+commit() { git add -A; git commit -qm change; }
+short() { jq -r 'if .all then "all: " + .reason else .packages | map(ltrimstr("example.test/m/")) | join(" ") end'; }
+pick() { "$tool" --map "$map" "$base" | short; }
+edit() { # append to the given files, then select
+  local path
+  start
+  for path in "$@"; do mkdir -p "$(dirname "$path")"; printf '\n' >> "$path"; done
+  commit
+  pick
+}
+core_users='core extest intest mid runner tagged top winonly'
+check leaf 'alone' "$(edit alone/a.go)"
+check reverse-imports "$core_users" "$(edit core/core.go)"
+check middle 'intest mid runner top' "$(edit mid/mid.go)"
+check test-importers-not-propagated no "$(case " $(edit core/core.go) " in *" useintest "*) echo yes ;; *) echo no ;; esac)"
+check test-file-only 'core' "$(edit core/core_test.go)"
+check testdata "$core_users" "$(edit core/testdata/in/a.txt)"
+check embedded 'assets' "$(edit assets/web/x.html)"
+check runs 'runner top' "$(edit top/top.go)"
+check reads 'reader' "$(edit docs/matrix.md)"
+check reads-unknown-tree 'reader' "$(edit schemas/a.json)"
+check ignored '' "$(edit docs/a.md)"
+check several 'alone reader' "$(edit alone/a.go docs/a.md docs/matrix.md)"
+check new-package 'fresh' "$(start; put fresh/a.go 'package fresh\n'; commit; pick)"
+check deleted-file "$core_users" "$(start; put core/extra.go 'package core\n'; commit; b="$(git rev-parse HEAD)"; git rm -q core/extra.go; git commit -qm gone; "$tool" --map "$map" "$b" | short)"
+start; printf '\n' >> core/core.go; commit; printf '{"builds":[{"goos":"linux"}]}' > "$tmp/linux.json"
+check windows-needs-its-build no "$(case " $("$tool" --map "$tmp/linux.json" "$base" | short) " in *" winonly "*) echo yes ;; *) echo no ;; esac)"
+
+all() { case "$2" in "all: "*"$3"*) printf 'ok   %s\n' "$1" ;; *) printf 'FAIL %s\n  want all: ...%s\n  got  %s\n' "$1" "$3" "$2"; fails=$((fails + 1)) ;; esac; }
+all unknown-file "$(edit new-tool/main)" 'belongs to no known package'
+all unembedded-file-beside-code "$(edit core/rules.yaml)" 'belongs to no known package'
+all unknown-beats-known "$(edit alone/a.go new-tool/main)" 'belongs to no known package'
+all map-all "$(edit scripts/gate.sh)" 'the map sends'
+all go-mod "$(edit go.mod)" 'module change'
+all go-sum "$(edit go.sum)" 'module change'
+all removed-package "$(start; git rm -qr alone; git commit -qm gone; pick)" 'was removed'
+all moved-package "$(start; git mv alone moved; git commit -qm moved; pick)" 'was removed'
+all missing-import "$(start; put alone/a.go 'package alone\n\nimport _ "example.test/m/absent"\n'; commit; pick)" 'cannot load'
+all unparsable-go "$(start; put alone/a.go 'package\n'; commit; pick)" 'cannot load'
+all no-change "$(start; pick)" 'no changed files'
+all unknown-base "$(start; "$tool" 1111111111111111111111111111111111111111 | short)" 'unknown base'
+all head-not-checked-out "$(start; printf '\n' >> alone/a.go; commit; h="$(git rev-parse HEAD)"; start; "$tool" --head "$h" "$base" | short)" 'not checked out'
+all outside-git "$(cd "$tmp" && "$tool" HEAD | short)" 'not a Git checkout'
+bad() { start; printf '\n' >> alone/a.go; commit; printf '%s' "$1" > "$tmp/bad.json"; "$tool" --map "$tmp/bad.json" "$base" | short; }
+all map-missing "$(start; printf '\n' >> alone/a.go; commit; "$tool" --map absent.json "$base" | short)" 'map cannot be read'
+all map-not-json "$(bad '{')" 'map cannot be read'
+all map-unknown-key "$(bad '{"ignored":[]}')" 'unknown key'
+all map-wrong-type "$(bad '{"ignore":"docs"}')" 'wrong type'
+all map-bad-pattern "$(bad '{"ignore":["("],"reads":[{"package":"./reader","paths":["("]}]}')" 'selection failed'
+all map-unknown-package "$(bad '{"always":["./absent"]}')" 'not a package'
+check map-always 'alone core' "$(bad '{"always":["./core"]}')"
+broken() { # command, first argument that fails
+  # shellcheck disable=SC2016 # the written script expands these
+  printf '#!/usr/bin/env bash\nfor a in "$@"; do [ "$a" != "%s" ] || exit 128; done\nPATH="${PATH#%s:}" exec %s "$@"\n' "$2" "$tmp/bin" "$1" > "$tmp/bin/$1"
+  chmod +x "$tmp/bin/$1"
+}
+broken git --name-status; all git-diff-error "$(PATH="$tmp/bin:$PATH" edit alone/a.go)" 'git diff failed'; rm "$tmp/bin/git"
+broken go list; all go-list-error "$(PATH="$tmp/bin:$PATH" edit alone/a.go)" 'go list failed'; rm "$tmp/bin/go"
+got=0; "$tool" --nope > /dev/null 2>&1 || got=$?; check usage-error 2 "$got"
+got=0; "$tool" > /dev/null 2>&1 || got=$?; check missing-base 2 "$got"
+check help 'Usage: affected-go-packages' "$("$tool" --help | head -1 | cut -c1-27)"
+[ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }

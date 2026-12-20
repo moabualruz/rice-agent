@@ -1,0 +1,221 @@
+#!/usr/bin/env bash
+# pre-push-fast: quick checks on what a push changes. The merge gate is the required CI check, not this.
+#
+# Canonical home: rice-agent tools/pre-push-fast. Repositories vendor this file unchanged.
+#
+# A finding always stops the push, also when it appears before a time budget ends. Any error while finding out what
+# changed stops the push too. Only a missing optional tool or a spent budget without a finding is left to CI, and
+# that is printed.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: pre-push-fast [--hook] [--base REF]
+       pre-push-fast --tree
+       pre-push-fast --budget SECONDS LABEL -- COMMAND [ARG...]
+
+Check the commits between BASE and HEAD: dashes, secrets in every commit, shell syntax, gofmt, go vet, golangci-lint
+when configured, and the tests of the changed Go packages. Run it inside the repository.
+
+Modes and options:
+  --hook        read the pushed refs from standard input as Git gives them to a pre-push hook. Every pushed commit is
+                scanned for secrets and dashes; the other checks need the pushed commit to be the one checked out
+  --base REF    branch the work will merge into (default origin/main)
+  --tree        check the format and shell syntax of every tracked file, for the required CI check
+  --budget      run COMMAND for at most SECONDS; fail when it fails or when its output shows a failure by then
+  -h, --help    print this help and exit
+
+Environment:
+  PRE_PUSH_TEST_SECONDS  budget for the tests (default 75)
+  PRE_PUSH_LINT_SECONDS  budget for golangci-lint (default 30)
+  PRE_PUSH_SKIP_TESTS    extended regular expression of packages whose tests are left to CI, such as those that start
+                         servers an ended budget would leave running
+
+When scripts/check-no-dashes.sh or check-no-dashes exists it is used for the dash check. The output of
+scripts/go-test-ldflags.sh, when that file exists, is passed to go test as -ldflags.
+
+Exit codes: 0 no finding, 1 finding or failure to determine the changes, 2 usage error, 3 git is not installed.
+
+Example (.githooks/pre-push):
+  exec bash scripts/pre-push-fast.sh --hook
+EOF
+}
+say() { printf 'pre-push: %s\n' "$*"; }
+die() { printf 'pre-push: %s\n' "$*" >&2; exit 1; }
+usage_error() { echo "pre-push: $1" >&2; echo "Run 'pre-push-fast --help' for usage." >&2; exit 2; }
+
+mode=range hook=0 base_ref=origin/main
+case "${1:-}" in
+  --budget)
+    [ "$#" -ge 5 ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] && [ "$4" = -- ] || usage_error '--budget needs SECONDS LABEL -- COMMAND'
+    mode=budget
+    ;;
+  *)
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -h | --help) usage; exit 0 ;;
+        --hook) hook=1 ;;
+        --tree) mode=tree ;;
+        --base) [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error '--base needs a value'; base_ref="$2"; shift ;;
+        *) usage_error "unknown argument: $1" ;;
+      esac
+      shift
+    done
+    ;;
+esac
+command -v git >/dev/null 2>&1 || { echo 'pre-push: git is not installed' >&2; exit 3; }
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+# What a failure looks like in the output of go test -json, go test, vitest, jest, node --test and tsc.
+failure='"Action":"(fail|build-fail)"|^(--- FAIL|FAIL|panic:)|error TS[0-9]+|✖|✗|×|(^|[^0-9.])[1-9][0-9]* (failed|failing)|(^| )FAIL '
+budgeted() { # SECONDS LABEL COMMAND...
+  local seconds="$1" label="$2" log="$tmp/log" status=0
+  shift 2
+  if ! command -v timeout >/dev/null 2>&1; then say "$label: no timeout command, left to CI"; return 0; fi
+  timeout "$seconds" "$@" >"$log" 2>&1 || status=$?
+  if [ "$status" -eq 0 ]; then say "$label: ok"; return 0; fi
+  if [ "$status" -eq 124 ] && ! grep -Eq "$failure" "$log"; then
+    say "$label: ${seconds}s budget spent without a failure, the rest is left to CI"
+    return 0
+  fi
+  if grep -q '^{"' "$log" && command -v jq >/dev/null 2>&1; then
+    jq -Rrj 'fromjson? // {Output: (. + "\n")} | .Output // empty' "$log" >&2
+  else
+    cat "$log" >&2
+  fi
+  printf 'pre-push: %s: failed\n' "$label" >&2
+  return 1
+}
+if [ "$mode" = budget ]; then
+  seconds="$2" label="$3"
+  shift 4
+  budgeted "$seconds" "$label" "$@"
+  exit
+fi
+
+root="$(git rev-parse --show-toplevel)" || die 'not a Git checkout'
+cd "$root"
+
+# Sets go_files and scripts from a NUL-separated list; vendored and fixture trees are not this repository's code.
+classify() {
+  local path first
+  go_files=() scripts=()
+  while IFS= read -r -d '' path; do
+    [ -f "$path" ] || continue
+    case "/$path" in */vendor/* | */testdata/* | */node_modules/*) continue ;; esac
+    case "${path##*/}" in
+      *.go) go_files+=("$path") ;;
+      *.sh) scripts+=("$path") ;;
+      *.*) ;;
+      *)
+        first=''
+        IFS= read -r first < "$path" 2>/dev/null || true
+        case "$first" in '#!'*[/\ ]bash* | '#!'*[/\ ]sh | '#!'*[/\ ]sh\ *) scripts+=("$path") ;; esac
+        ;;
+    esac
+  done < "$1"
+}
+static_checks() {
+  local path unformatted bad=0
+  for path in ${scripts[@]+"${scripts[@]}"}; do bash -n "$path" || bad=1; done
+  [ "$bad" = 0 ] || die 'shell syntax errors'
+  if [ "${#go_files[@]}" -gt 0 ]; then
+    command -v gofmt >/dev/null 2>&1 || die 'gofmt is not installed'
+    unformatted="$(gofmt -l "${go_files[@]}")" || die 'gofmt cannot read the Go files'
+    [ -z "$unformatted" ] || { printf '%s\n' "$unformatted" >&2; die 'gofmt needed for the files above'; }
+  fi
+}
+
+if [ "$mode" = tree ]; then
+  git -c core.quotePath=false ls-files -z > "$tmp/files" || die 'git ls-files failed'
+  classify "$tmp/files"
+  static_checks
+  say "tree: ${#go_files[@]} Go files formatted, ${#scripts[@]} shell scripts parse"
+  exit 0
+fi
+
+head="$(git rev-parse --verify HEAD)" || die 'no HEAD commit'
+commits=()
+if [ "$hook" = 1 ]; then
+  while read -r local_ref local_commit _ _; do
+    [ -n "$local_ref" ] || continue
+    [[ "$local_commit" =~ ^0+$ ]] || commits+=("$local_commit")
+  done
+  [ "${#commits[@]}" -gt 0 ] || { say 'no commit is pushed'; exit 0; }
+else
+  commits=("$head")
+fi
+
+dash_check=()
+if [ -f scripts/check-no-dashes.sh ]; then dash_check=(bash scripts/check-no-dashes.sh)
+elif command -v check-no-dashes >/dev/null 2>&1; then dash_check=(check-no-dashes)
+else say 'check-no-dashes is not installed, the dash check is left to CI'; fi
+command -v gitleaks >/dev/null 2>&1 || say 'gitleaks is not installed, the secret scan is left to CI'
+
+checked_out=0 head_base=''
+for commit in "${commits[@]}"; do
+  base="$(git merge-base "$commit" "$base_ref")" || die "no merge base of $commit with $base_ref; run git fetch"
+  count="$(git rev-list --count "$base..$commit")" || die "cannot list the commits of $commit"
+  # Secrets are looked for in every commit: one that a later commit removed is still pushed.
+  if [ "$count" -gt 0 ] && command -v gitleaks >/dev/null 2>&1; then
+    gitleaks git --no-banner --redact --log-opts="$base..$commit" . || die 'gitleaks found a secret or failed'
+  fi
+  if [ "${#dash_check[@]}" -gt 0 ]; then "${dash_check[@]}" "$base..$commit" || die 'dash check failed'; fi
+  if [ "$commit" = "$head" ]; then checked_out=1 head_base="$base"; fi
+done
+if [ "$checked_out" = 0 ]; then say 'the pushed commit is not checked out: format, vet and tests are left to CI'; exit 0; fi
+
+git -c core.quotePath=false diff --name-only --no-renames --no-ext-diff --diff-filter=ACMR -z "$head_base" "$head" -- > "$tmp/files" ||
+  die 'cannot determine the changed files'
+[ -s "$tmp/files" ] || { say "no file differs from $base_ref"; exit 0; }
+classify "$tmp/files"
+static_checks
+
+packages=()
+if [ "${#go_files[@]}" -gt 0 ] && [ -f go.mod ]; then
+  for path in "${go_files[@]}"; do
+    dir="$(dirname "$path")"
+    # A nested module is not part of this one; CI checks it.
+    module="$dir"
+    while [ "$module" != . ] && [ ! -f "$module/go.mod" ]; do module="$(dirname "$module")"; done
+    if [ "$module" = . ]; then printf './%s\n' "$dir"; else say "$path belongs to the module in $module, left to CI" >&2; fi
+  done | sort -u > "$tmp/dirs"
+  while IFS= read -r dir; do
+    # -e reports a package that this platform excludes as one without files; a real load error still fails below.
+    go list -e -f '{{if or .GoFiles .CgoFiles .TestGoFiles .XTestGoFiles .InvalidGoFiles}}{{.ImportPath}}{{end}}' "$dir" > "$tmp/package" ||
+      die "go list failed for $dir"
+    package="$(cat "$tmp/package")"
+    if [ -n "$package" ]; then packages+=("$package"); else say "$dir has no Go files for this platform, left to CI"; fi
+  done < "$tmp/dirs"
+fi
+if [ "${#packages[@]}" -gt 0 ]; then
+  export CGO_ENABLED=0
+  go vet "${packages[@]}" || die 'go vet failed'
+  if [ -f .golangci.yml ]; then
+    if command -v golangci-lint >/dev/null 2>&1; then
+      budgeted "${PRE_PUSH_LINT_SECONDS:-30}" lint golangci-lint run --new-from-rev="$head_base" ./...
+    else
+      say 'golangci-lint is not installed, lint is left to CI'
+    fi
+  fi
+  tested=() flags=()
+  for package in "${packages[@]}"; do
+    if [ -n "${PRE_PUSH_SKIP_TESTS:-}" ] && [[ "$package" =~ $PRE_PUSH_SKIP_TESTS ]]; then
+      say "tests of $package are left to CI"
+    else
+      tested+=("$package")
+    fi
+  done
+  if [ -f scripts/go-test-ldflags.sh ]; then
+    ldflags="$(bash scripts/go-test-ldflags.sh)" || die 'scripts/go-test-ldflags.sh failed'
+    flags=(-ldflags "$ldflags")
+  fi
+  if [ "${#tested[@]}" -gt 0 ]; then
+    # -json streams each result as it happens; without it go test holds a package's failures back until it ends.
+    budgeted "${PRE_PUSH_TEST_SECONDS:-75}" "tests of ${#tested[@]} changed packages" \
+      go test -json -short ${flags[@]+"${flags[@]}"} "${tested[@]}"
+  fi
+fi
+say 'fast checks passed; the required CI check is the merge gate'

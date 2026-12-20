@@ -1,0 +1,121 @@
+#!/usr/bin/env bash
+# Tests for pre-push-fast in scratch repositories with a real Go toolchain. Run: bash test.sh
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+tool="$here/pre-push-fast"
+for name in $(git rev-parse --local-env-vars); do unset "$name"; done
+unset PRE_PUSH_SKIP_TESTS PRE_PUSH_TEST_SECONDS PRE_PUSH_LINT_SECONDS
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GOWORK=off GOFLAGS='' GIT_CONFIG_GLOBAL=/dev/null
+mkdir -p "$tmp/repo/a" "$tmp/repo/b" "$tmp/repo/scripts" "$tmp/bin"
+cd "$tmp/repo"
+cp "$here/../check-no-dashes/check-no-dashes" scripts/check-no-dashes.sh
+printf 'module example.test/m\n\ngo 1.24\n' > go.mod
+printf 'package a\n\nfunc A() int { return 1 }\n' > a/a.go
+printf 'package b\n\nimport "testing"\n\nfunc TestBroken(t *testing.T) { t.Fatal("unrelated package") }\n' > b/b_test.go
+git init -q -b main . && git add -A && git commit -qm base
+git update-ref refs/remotes/origin/main HEAD
+# A stand-in scanner, so that no real secret pattern has to live in this file: it reads the patch of every commit.
+cat > "$tmp/bin/gitleaks" <<'S'
+#!/usr/bin/env bash
+for arg in "$@"; do case "$arg" in --log-opts=*) range="${arg#--log-opts=}" ;; esac; done
+out="$(git log -p "$range")" || exit 1
+! grep -q '^+.*PLANTED-SECRET' <<< "$out"
+S
+chmod +x "$tmp/bin/gitleaks"
+export PATH="$tmp/bin:$PATH"
+
+fails=0
+expect() { # name status needle command...
+  local name="$1" want="$2" needle="$3" got=0 out
+  shift 3
+  out="$("$@" 2>&1)" || got=$?
+  if [ "$got" = "$want" ] && case "$out" in *"$needle"*) true ;; *) false ;; esac; then printf 'ok   %s\n' "$name"
+  else printf 'FAIL %s: exit %s, want %s with "%s"\n%s\n' "$name" "$got" "$want" "$needle" "$out"; fails=$((fails + 1)); fi
+}
+start() { git checkout -q --detach origin/main; }
+change() { # path content
+  mkdir -p "$(dirname "$1")"
+  printf '%b' "$2" > "$1"
+  git add -A
+  git commit -qm change
+}
+one() { # name status needle path content
+  start
+  change "$4" "$5"
+  expect "$1" "$2" "$3" "$tool"
+}
+tests() { printf 'package a\\n\\nimport (\\n\\t"testing"\\n\\t"time"\\n)\\n\\nfunc TestA(t *testing.T) { %s }\\n\\nfunc TestB(t *testing.T) { %s }\\n' "$1" "$2"; }
+
+expect help 0 'Usage: pre-push-fast' "$tool" --help
+expect bad-option 2 'unknown argument' "$tool" --nope
+start
+expect unchanged 0 'no file differs' "$tool"
+one docs 0 'fast checks passed' README.md 'text\n'
+one dash 1 'EM-DASH' README.md 'a \0342\0200\0224 b\n'
+one format 1 'gofmt needed' a/a.go 'package a\nfunc  A() int { return 1 }\n'
+one unparsable-go 1 'gofmt cannot read' a/a.go 'package a\nfunc {\n'
+one vet 1 'go vet failed' a/a.go 'package a\n\nimport "fmt"\n\nfunc A() int { fmt.Printf("%%d", "x"); return 1 }\n'
+one shell-syntax 1 'shell syntax' scripts/x.sh 'if true; then\n'
+one hook-syntax 1 'shell syntax' .githooks/pre-commit '#!/usr/bin/env bash\nif true; then\n'
+one passing-test 0 'tests of 1 changed packages: ok' a/a_test.go "$(tests 'time.Sleep(0)' 'time.Sleep(0)')"
+one failing-test 1 'failed' a/a_test.go "$(tests 't.Fatal("x")' 'time.Sleep(0)')"
+one other-platform 0 'left to CI' w/only_windows.go 'package w\n'
+start; mkdir -p n; printf 'module example.test/n\n\ngo 1.24\n' > n/go.mod; change n/n.go 'package n\n'
+expect module-in-directory 0 'belongs to the module' "$tool"
+
+# A failure that happened before the budget ended must fail the push: go test holds it back without -json.
+export PRE_PUSH_TEST_SECONDS=12
+one failure-then-slow-test 1 'failed' a/a_test.go "$(tests 't.Fatal("x")' 'time.Sleep(time.Minute)')"
+one slow-without-failure 0 'budget spent without a failure' a/a_test.go "$(tests 'time.Sleep(0)' 'time.Sleep(time.Minute)')"
+unset PRE_PUSH_TEST_SECONDS
+export PRE_PUSH_SKIP_TESTS='/a$'
+one skipped-package 0 'are left to CI' a/a_test.go "$(tests 't.Fatal("x")' 'time.Sleep(0)')"
+unset PRE_PUSH_SKIP_TESTS
+expect budget-failure-seen 1 'failed' "$tool" --budget 2 js -- bash -c 'echo "Tests  1 failed"; sleep 30'
+expect budget-no-failure 0 'budget spent' "$tool" --budget 2 js -- bash -c 'echo "Tests  0 failed"; sleep 30'
+expect budget-exit-code 1 'failed' "$tool" --budget 9 js -- bash -c 'exit 3'
+
+# Secrets: a commit that a later one reverts is pushed all the same.
+start; change leak.txt 'PLANTED-SECRET\n'; git rm -q leak.txt; git commit -qm revert
+expect net-zero-secret 1 'gitleaks found a secret' "$tool"
+
+# Pushed refs come from standard input.
+zero=0000000000000000000000000000000000000000
+hook() { printf '%b' "$1" | "$tool" --hook; }
+start; change leak.txt 'PLANTED-SECRET\n'; leaked="$(git rev-parse HEAD)"; start; change ok.txt 'fine\n'; clean="$(git rev-parse HEAD)"
+expect hook-other-ref-secret 1 'gitleaks found a secret' hook "refs/heads/x $leaked refs/heads/x $zero\n"
+expect hook-second-ref-secret 1 'gitleaks found a secret' hook "refs/heads/y $clean refs/heads/y $zero\nrefs/heads/x $leaked refs/heads/x $zero\n"
+expect hook-clean 0 'fast checks passed' hook "refs/heads/y $clean refs/heads/y $zero\n"
+expect hook-delete 0 'no commit is pushed' hook "(delete) $zero refs/heads/x $leaked\n"
+start
+expect hook-not-checked-out 0 'not checked out' hook "refs/heads/y $clean refs/heads/y $zero\n"
+
+# Errors while finding the changes stop the push.
+start; change ok.txt 'fine\n'
+expect unknown-base 1 'no merge base' "$tool" --base origin/absent
+broken() { # git subcommand that fails
+  cat > "$tmp/bin/git" <<S
+#!/usr/bin/env bash
+for arg in "\$@"; do [ "\$arg" != "$1" ] || { echo "fatal: planted" >&2; exit 128; }; done
+PATH="\${PATH#$tmp/bin:}" exec git "\$@"
+S
+  chmod +x "$tmp/bin/git"
+}
+broken --name-only; expect diff-error 1 'cannot determine the changed files' "$tool"
+broken rev-list; expect rev-list-error 1 'cannot list the commits' "$tool"
+broken ls-files; expect tree-list-error 1 'ls-files failed' "$tool" --tree
+rm "$tmp/bin/git"
+start; change a/a_test.go "$(tests 'time.Sleep(0)' 'time.Sleep(0)')"
+cat > "$tmp/bin/go" <<S
+#!/usr/bin/env bash
+[ "\$1" != list ] || exit 1
+PATH="\${PATH#$tmp/bin:}" exec go "\$@"
+S
+chmod +x "$tmp/bin/go"; expect go-list-error 1 'go list failed' "$tool"; rm "$tmp/bin/go"
+
+start; expect tree-clean 0 'Go files formatted' "$tool" --tree
+change .githooks/pre-push '#!/bin/sh\nif true; then\n'; expect tree-hook-syntax 1 'shell syntax' "$tool" --tree
+start; change b/c.go 'package b\nfunc  C() {}\n'; expect tree-format 1 'gofmt needed' "$tool" --tree
+[ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }
