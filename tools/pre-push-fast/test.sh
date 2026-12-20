@@ -195,6 +195,7 @@ printf '#!/usr/bin/env bash\n' > "$tmp/bin/gitleaks"; chmod +x "$tmp/bin/gitleak
 expect silent-scanner 1 'the secret scan did not finish' "$tool"; rm "$tmp/bin/gitleaks"
 start; expect clean-history 0 'history: no secret found' "$tool" --history
 git clone -q --depth 1 "file://$PWD" "$tmp/shallow"
+# shellcheck disable=SC2016 # the inner bash expands its own arguments
 expect shallow-history 1 'shallow clone' bash -c 'cd "$1" && "$2" --history' _ "$tmp/shallow" "$tool"
 start; change a/a_test.go "$(tests 'time.Sleep(0)' 'time.Sleep(0)')"
 expect caller-goflags 0 'tests of 1 changed packages: ok' env GOFLAGS=-run=Nothing=bad "$tool"
