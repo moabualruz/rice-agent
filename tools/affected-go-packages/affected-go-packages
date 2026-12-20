@@ -55,6 +55,7 @@ written relative to the root, such as "./internal/api":
     "always": ["./internal/ciguard"]
   }
 "reads" counts as a change of the package, so what imports it runs too. "testReads" runs the tests of that package only.
+A file below testdata also runs the tests of the nearest package above it, whatever the map says.
 "lists" runs the tests of a package that lists a directory for every file added anywhere below it ("." is the root).
 A file below the directory of a package other than the root gives "all" unless one of ignore, reads and testReads names
 it. The map cannot narrow a deletion, a module change, a changed embed pattern or a C or assembly file of a package.
@@ -274,6 +275,10 @@ jq -cn --arg root "$root" --arg logs "$logs" --slurpfile opened_raw "$tmp/opened
       | ($byDir | [.[]] | set) as $known
       | def named: . as $name | (if . == "." or . == "./" then "." else ltrimstr("./") | rtrimstr("/") end) as $rel
           | $byDir[$rel] // error("the map names " + $name + ", which is not a package");
+        # A test can build or run a fixture in another process, which no log shows, so a file below testdata always
+        # belongs to the nearest package above it too, whatever else names it.
+        def fixture_owner: split("/") as $parts
+          | if $parts[:-1] | index("testdata") then first(range(($parts | length) - 1; -1; -1) as $n | $byDir[if $n == 0 then "." else $parts[:$n] | join("/") end] // empty) else empty end;
         # The root package does not count: every file would be in its tree.
         def in_package_tree: split("/") as $parts | any(range(1; $parts | length); $byDir[$parts[:.] | join("/")]);
       # Every embedded file with the packages that embed it, in their code or only in their tests.
@@ -292,6 +297,7 @@ jq -cn --arg root "$root" --arg logs "$logs" --slurpfile opened_raw "$tmp/opened
           | [$reads[] | select(.paths as $re | $p | hits($re)) | .owner] as $readers
           | [$testReads[] | select(.paths as $re | $p | hits($re)) | .owner] as $testReaders
           | [$lists[] | select(.dirs as $dirs | $s == "A" and ($p | under($dirs))) | .owner] as $listers
+          | [$p | fixture_owner] as $fixtures
           | (if ($p | endswith(".go")) and $byDir[$p | dir] then [$byDir[$p | dir]] else [] end) as $own
           | if $p | hits($m.all // []) then {stop: "the map sends \($p) to every package"}
             elif $p | test("(^|/)(go\\.mod|go\\.sum|go\\.work|go\\.work\\.sum)$|(^|/)vendor/") then {stop: "module change in \($p)"}
@@ -302,7 +308,7 @@ jq -cn --arg root "$root" --arg logs "$logs" --slurpfile opened_raw "$tmp/opened
             then {stop: (if $p | in_package_tree then "\($p) is another file in the tree of a package" else "\($p) is not Go code of a known package" end)}
             else ($p | endswith("_test.go")) as $onlyTests
               | {code: ((if $onlyTests then [] else $own end) + ($embedded[$p].code // []) + $readers | unique),
-                 tests: ((if $onlyTests then $own else [] end) + ($embedded[$p].tests // []) + $testReaders + $listers | unique)} end;
+                 tests: ((if $onlyTests then $own else [] end) + ($embedded[$p].tests // []) + $testReaders + $listers + $fixtures | unique)} end;
         [$changes[] | place] as $placed
       | ([$placed[] | .stop // empty] | first) as $stop
       | if $stop then stop($stop) else

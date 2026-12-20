@@ -90,7 +90,10 @@ check reads 'reader' "$(edit docs/matrix.md)"
 check test-reads 'mid' "$(edit docs/mid.md)"
 check reads-reach-importers 'intest mid runner top' "$(start; printf '\n' >> docs/mid.md; commit; "$tool" --map <(jq '.reads += [{package: "./mid", paths: ["docs/mid\\.md"]}]' "$map") "$base" | short)"
 check test-reads-keep-other-rules "$core_users" "$(edit core/core.go)"
-check named-file-in-a-package-tree 'mid' "$(edit core/testdata/named/a.txt)"
+check named-file-in-a-package-tree 'core mid' "$(edit core/testdata/named/a.txt)"
+# A test of core may build this program in another process, which neither the graph nor a log shows.
+check fixture-program-named-for-another-package 'core mid' "$(edit core/testdata/named/program/main.go)"
+check fixture-below-an-ignored-path 'alone' "$(start; put alone/testdata/deep/testdata/a.txt x; commit; jq '.ignore += ["alone/testdata/.*"]' "$map" > "$tmp/ignore.json"; "$tool" --map "$tmp/ignore.json" "$base" | short)"
 all named-file-deleted "$(start; put core/testdata/named/a.txt 'x'; commit; b="$(git rev-parse HEAD)"; git rm -q core/testdata/named/a.txt; git commit -qm gone; "$tool" --map "$map" "$b" | short)" 'was removed'
 check reads-unknown-tree 'reader' "$(edit schemas/a.json)"
 check ignored '' "$(edit docs/a.md)"
