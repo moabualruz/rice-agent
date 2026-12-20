@@ -25,8 +25,10 @@ Modes and options:
   --hook        read the pushed refs from standard input as Git gives them to a pre-push hook, and check each of them.
                 Secrets are looked for in every commit after the tip that the remote reports, or in the whole history
                 when that tip is not in this repository. Merge commits are included. Format and syntax are read from
-                the pushed commit; vet, lint and tests need it checked out without other changes
-  --base REF    branch the work will merge into (default origin/main)
+                the pushed commit; vet, lint and tests need it checked out without other changes.
+                Refused, because they would bypass the required CI check: a push straight to the branch of --base, its
+                deletion, and a tag on a commit that this branch did not have at the last git fetch
+  --base REF    branch the work will merge into (default origin/main); with --hook a fetched branch of a remote
   --tree        check the format and shell syntax of every tracked file, for the required CI check
   --history     only look for secrets in the whole history of HEAD, for the required CI check; a shallow clone fails
   --budget      run COMMAND for at most SECONDS; fail when it fails or when its output shows a failure by then
@@ -37,6 +39,9 @@ Environment:
   PRE_PUSH_LINT_SECONDS  budget for golangci-lint (default 30)
   PRE_PUSH_SKIP_TESTS    extended regular expression of packages whose tests are left to CI, such as those that start
                          servers an ended budget would leave running
+  PRE_PUSH_FULL_GATE_PASSED
+                         full id of the commit that passed the full gate here; only that commit may then be pushed
+                         straight to the branch of --base. It does not allow a tag or the deletion of the branch
 
 A check that runs out of its budget is stopped with everything it started. A failure that it printed before the limit
 stops the push. Anything printed later is not judged: the check is reported as not finished, never as passed, and the
@@ -73,6 +78,7 @@ case "${1:-}" in
       esac
       shift
     done
+    [ "$hook" = 0 ] || [ "$mode" = range ] || usage_error "--hook checks the pushed refs, --$mode does not"
     ;;
 esac
 command -v git >/dev/null 2>&1 || { echo 'pre-push: git is not installed' >&2; exit 3; }
@@ -219,11 +225,44 @@ fi
 head="$(git rev-parse --verify HEAD)" || die 'no HEAD commit'
 commits=() old_tips=()
 if [ "$hook" = 1 ]; then
-  local_ref=''
-  while read -r local_ref local_oid _ remote_oid || [ -n "$local_ref" ]; do
-    [ -n "$local_ref" ] || continue
-    [[ "$local_oid" =~ ^0+$ ]] && continue # the push deletes this ref
-    commits+=("$(git rev-parse --verify --quiet "$local_oid^{commit}")") || die "$local_ref is not a commit"
+  # These checks are quick only because every change passes the required CI check before it is on this branch.
+  # Only what was fetched tells what is on it: a local branch can be ahead, and a local branch or tag can have the name
+  # origin/main.
+  fetched="${base_ref#refs/}" fetched="refs/remotes/${fetched#remotes/}"
+  fetched="$(git symbolic-ref --quiet "$fetched" || printf '%s' "$fetched")"
+  case "$fetched" in refs/remotes/*) ;; *) die "--base $base_ref is not a branch of a remote" ;; esac
+  git show-ref --verify --quiet "$fetched" || die "$base_ref is not a fetched branch of a remote; run git fetch"
+  main="${fetched#refs/remotes/}" remote="${fetched#refs/remotes/}" remote="${remote%%/*}"
+  # The name of a remote may contain a slash.
+  while IFS= read -r name; do case "$main" in "$name"/*) remote="$name" ;; esac; done < <(git remote)
+  main="${main#"$remote"/}"
+  base_ref="$fetched"
+  line=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    [ -n "$line" ] || continue
+    # From the right: the first field is what the caller typed and may contain spaces.
+    remote_oid="${line##* }" line="${line% *}"
+    remote_ref="${line##* }" line="${line% *}"
+    local_oid="${line##* }" local_ref="${line% *}"
+    if [[ "$local_oid" =~ ^0+$ ]]; then # the push deletes this ref
+      [ "$remote_ref" != "refs/heads/$main" ] || die "this push would delete $main"
+      continue
+    fi
+    commit="$(git rev-parse --verify --quiet "$local_oid^{commit}")" || die "$local_ref is not a commit"
+    case "$remote_ref" in
+      "refs/heads/$main")
+        [ "${PRE_PUSH_FULL_GATE_PASSED:-}" = "$commit" ] ||
+          die "no direct push to $main: open a pull request, or run the full gate and set PRE_PUSH_FULL_GATE_PASSED=$commit"
+        say "direct push to $main: the caller states that $commit passed the full gate"
+        ;;
+      refs/tags/*)
+        status=0
+        git merge-base --is-ancestor "$commit" "$base_ref" || status=$?
+        [ "$status" -le 1 ] || die "cannot compare ${remote_ref#refs/tags/} with ${base_ref#refs/remotes/}; run git fetch"
+        [ "$status" -eq 0 ] || die "tag ${remote_ref#refs/tags/} is refused: its commit is not on ${base_ref#refs/remotes/} (run git fetch if it was just merged)"
+        ;;
+    esac
+    commits+=("$commit")
     old_tips+=("$remote_oid")
   done
   [ "${#commits[@]}" -gt 0 ] || { say 'no commit is pushed'; exit 0; }
