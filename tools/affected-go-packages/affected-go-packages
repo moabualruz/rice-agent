@@ -30,7 +30,7 @@ An error in the selection itself also prints "all" and exits 0, so a caller cann
 
 The other two forms keep the map complete. --record is for "go test -exec" and logs the files of the repository that a
 test opens, stats or lists, into the existing directory LOGS (absolute path). --check-reads fails when a change of such
-a file would not select the package that opened it, or when a listed package with tests left no complete log. Links are
+a file would not select the package that opened it, when a package lists a directory without an entry in "lists", or when a listed package with tests left no complete log. Links are
 followed; the link and its target both count. Not in the log of Go are:
   - reads before the tests start, in init, in TestMain or for a package variable. A package whose init or TestMain
     itself calls a reading function of os or filepath has to be in "always"; other ones with init or TestMain are listed;
@@ -50,10 +50,12 @@ written relative to the root, such as "./internal/api":
     "ignore": ["docs/.*", ".*\\.md"],
     "reads":  [{"package": "./internal/rules", "paths": ["rules/.*"]}],
     "testReads": [{"package": "./internal/parity", "paths": ["docs/matrix\\.md"]}],
+    "lists":  [{"package": "./internal/parity", "dirs": ["docs"]}],
     "runs":   [{"package": "./internal/accept", "packages": ["./cmd/server"]}],
     "always": ["./internal/ciguard"]
   }
 "reads" counts as a change of the package, so what imports it runs too. "testReads" runs the tests of that package only.
+"lists" runs the tests of a package that lists a directory for every file added anywhere below it ("." is the root).
 A file below the directory of a package other than the root gives "all" unless one of ignore, reads and testReads names
 it. The map cannot narrow a deletion, a module change, a changed embed pattern or a C or assembly file of a package.
 
@@ -130,10 +132,11 @@ fi
 printf '{}' > "$tmp/map"
 if [ -n "$map" ]; then jq -e . "$map" > "$tmp/map" 2>/dev/null || all "the map cannot be read"; fi
 jq -e 'def strings_only: type == "array" and all(.[]; type == "string");
-  type == "object" and all(.[]; type == "array") and all((.builds, .reads, .testReads, .runs) // [] | .[]; type == "object")
-  and (keys - ["all","always","builds","ignore","reads","runs","testReads"]) == []
+  type == "object" and all(.[]; type == "array") and all((.builds, .lists, .reads, .testReads, .runs) // [] | .[]; type == "object")
+  and (keys - ["all","always","builds","ignore","lists","reads","runs","testReads"]) == []
   and all((.all, .ignore, .always) // []; strings_only)
   and all((.reads, .testReads) // [] | .[]; keys == ["package","paths"] and (.paths | strings_only))
+  and all((.lists // [])[]; keys == ["dirs","package"] and (.dirs | strings_only))
   and all((.runs // [])[]; keys == ["package","packages"] and (.packages | strings_only))
   and all((.builds // [])[]; (keys - ["cgo","goarch","goos","tags"]) == [] and all(.[]; type == "string"))' \
   "$tmp/map" >/dev/null 2>&1 || all "the map has an unknown key or a wrong type"
@@ -220,21 +223,19 @@ else
   git ls-files -z > "$tmp/files" || all "git ls-files failed"
   # Ignored files are not in a commit. check-ignore exits 1 when it finds none.
   cut -f3- "$tmp/reads" | sort -u | tr '\n' '\0' | git check-ignore -z --stdin > "$tmp/ignored" || [ "$?" -eq 1 ] || all "git check-ignore failed"
-  # An opened directory is a listing, which depends on every file directly in it. A path that does not exist counts: the
-  # test looked for it, and a change may add it.
+  # An opened directory is a listing. A path that does not exist counts as a file: the test looked for it, and a change
+  # may add it.
   jq -Rs --rawfile files "$tmp/files" --rawfile ignored "$tmp/ignored" '
     ($files | split("\u0000") | .[:-1]) as $files
     | (reduce ($ignored | split("\u0000")[]) as $f ({}; .[$f] = true)) as $ignored
     | (reduce $files[] as $f ({}; .[$f] = true)) as $tracked
-    | (reduce $files[] as $f ({}; .[$f | if contains("/") then sub("/[^/]*$"; "") else "." end] += [$f])) as $listing
     | (reduce ($files[] | split("/") | range(1; length) as $n | .[:$n] | join("/")) as $d ({".": true}; .[$d] = true)) as $dirs
     | [split("\n")[] | select(. != "") | split("\t") | .[0] as $by | .[1] as $verb | (.[2:] | join("\t")) as $path
         | select($path | test("(^|/)\\.git(/|$)") | not)
-        | (if $tracked[$path] then $path
-           elif $dirs[$path] then (if $verb == "open" then ($listing[$path] // [])[] else empty end)
-           elif $ignored[$path] then empty
-           else $path end) as $file
-        | {by: $by, path: $file}] | unique' < "$tmp/reads" > "$tmp/opened" || all "the logs cannot be read"
+        | if $tracked[$path] then {by: $by, path: $path}
+          elif $dirs[$path] then (if $verb == "open" then {by: $by, dir: $path} else empty end)
+          elif $ignored[$path] then empty
+          else {by: $by, path: $path} end] | unique' < "$tmp/reads" > "$tmp/opened" || all "the logs cannot be read"
   jq -Rs '[split("\n")[] | select(. != "") | split("\t") | {package: .[0], reads: (.[1] == "reads")}]' < "$tmp/early" > "$tmp/early.json" || all "the code cannot be read"
 fi
 
@@ -249,7 +250,7 @@ while IFS='|' read -r goos goarch cgo tags; do
   ) >> "$tmp/list" 2> "$tmp/list.err" || all "go list failed"
 done <<< "$builds"
 
-jq -cn --arg root "$root" --arg logs "$logs" --slurpfile opened "$tmp/opened" --slurpfile early "$tmp/early.json" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/changes" --slurpfile list "$tmp/list" '
+jq -cn --arg root "$root" --arg logs "$logs" --slurpfile opened_raw "$tmp/opened" --slurpfile early "$tmp/early.json" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/changes" --slurpfile list "$tmp/list" '
   def bare: sub(" \\[.*\\]$"; "");
   def set: reduce .[] as $k ({}; .[$k] = true);
   def hits($patterns): . as $p | any($patterns[]; . as $re | $p | test("^(?:" + $re + ")$"));
@@ -282,12 +283,15 @@ jq -cn --arg root "$root" --arg logs "$logs" --slurpfile opened "$tmp/opened" --
           ({}; .[$e.file][if $e.test then "tests" else "code" end] += [$e.owner])) as $embedded
       | [($m.reads // [])[] | {owner: (.package | named), paths}] as $reads
       | [($m.testReads // [])[] | {owner: (.package | named), paths}] as $testReads
-      | [($m.runs // [])[] | {owner: (.package | named), packages: [.packages[] | named]}] as $runs
+      | [($m.lists // [])[] | {owner: (.package | named), dirs: [.dirs[] | if . == "./" then "." else rtrimstr("/") end]}] as $lists
+      | def under($dirs): . as $p | any($dirs[]; . as $d | $d == "." or $p == $d or ($p | startswith($d + "/")));
+        [($m.runs // [])[] | {owner: (.package | named), packages: [.packages[] | named]}] as $runs
       | [($m.always // [])[] | named] as $always
       # Place every changed path: the packages whose code it is, and those where only the tests changed.
       | def place: .path as $p | .status as $s
           | [$reads[] | select(.paths as $re | $p | hits($re)) | .owner] as $readers
           | [$testReads[] | select(.paths as $re | $p | hits($re)) | .owner] as $testReaders
+          | [$lists[] | select(.dirs as $dirs | $s == "A" and ($p | under($dirs))) | .owner] as $listers
           | (if ($p | endswith(".go")) and $byDir[$p | dir] then [$byDir[$p | dir]] else [] end) as $own
           | if $p | hits($m.all // []) then {stop: "the map sends \($p) to every package"}
             elif $p | test("(^|/)(go\\.mod|go\\.sum|go\\.work|go\\.work\\.sum)$|(^|/)vendor/") then {stop: "module change in \($p)"}
@@ -298,7 +302,7 @@ jq -cn --arg root "$root" --arg logs "$logs" --slurpfile opened "$tmp/opened" --
             then {stop: (if $p | in_package_tree then "\($p) is another file in the tree of a package" else "\($p) is not Go code of a known package" end)}
             else ($p | endswith("_test.go")) as $onlyTests
               | {code: ((if $onlyTests then [] else $own end) + ($embedded[$p].code // []) + $readers | unique),
-                 tests: ((if $onlyTests then $own else [] end) + ($embedded[$p].tests // []) + $testReaders | unique)} end;
+                 tests: ((if $onlyTests then $own else [] end) + ($embedded[$p].tests // []) + $testReaders + $listers | unique)} end;
         [$changes[] | place] as $placed
       | ([$placed[] | .stop // empty] | first) as $stop
       | if $stop then stop($stop) else
@@ -312,19 +316,23 @@ jq -cn --arg root "$root" --arg logs "$logs" --slurpfile opened "$tmp/opened" --
             | [$known | keys[] | . as $o | select($code[$o] or any(($testImports[$o] // [])[]; $code[.]))] + $tests + $always | unique;
           if $logs == "" then {all: false, packages: ({code: [$placed[].code[]], tests: [$placed[].tests[]]} | affected)}
           else
-            $opened[0] as $opened
+            [$opened_raw[0][] | select(.path)] as $opened
+            | [$opened_raw[0][] | select(.dir) | .dir as $dir | $byDir[.by] as $by
+                | select(($always | index($by)) or any($lists[]; .owner == $by and (.dirs as $dirs | $dir | under($dirs))) | not)
+                | {package: $by, dir: $dir}] as $unlisted
             | [$opened | group_by(.path)[] | {path: .[0].path, by: [.[].by | $byDir[.] // error("\(.) is not a known package")]}
                 | . + {place: ({path, status: "M"} | place)} | select(.place.stop | not)]
             # Few different places, many files: the graph is walked once for each place.
             | [group_by(.place)[] | (.[0].place | affected | set) as $runs | .[] | .path as $path | .by[] | select($runs[.] | not) | {package: ., path: $path}]
-            | {uncovered: (. | sort), early: [$early[0][] | select(.package as $p | $always | index($p) | not)], read: ($opened | [.[].path] | unique | length), by: ($opened | [.[].by] | unique | length)}
+            | {uncovered: (. | sort), unlisted: $unlisted, early: [$early[0][] | select(.package as $p | $always | index($p) | not)], read: ($opened | [.[].path] | unique | length), by: ($opened | [.[].by] | unique | length)}
           end
         end
     end' > "$tmp/out" 2> "$tmp/out.err" || all "selection failed: $(head -c 200 "$tmp/out.err" | tr '\n' ' ')"
 if [ -z "$logs" ]; then cat "$tmp/out"; exit 0; fi
 jq -e 'has("uncovered")' "$tmp/out" >/dev/null 2>&1 || all "$(jq -r .reason "$tmp/out")"
-jq -r '"affected-go-packages: \(.read) files of the repository are read by the tests of \(.by) packages, \(.uncovered | length) without cover",
+jq -r '"affected-go-packages: \(.read) files of the repository are read by the tests of \(.by) packages, \(.uncovered + .unlisted | length) without cover",
   (.uncovered[] | "  \(.package) reads \(.path), but a change of it would not run that package; name it in testReads"),
+  (.unlisted[] | "  \(.package) lists \(.dir), but a file added there would not run that package; name it in lists"),
   (.early[] | select(.reads) | "  \(.package) reads files in init or TestMain, which no log shows; name it in always"),
   (.early[] | select(.reads | not) | "  note: \(.package) has init or TestMain; what those read is not in the log")' "$tmp/out"
-jq -e '.uncovered == [] and all(.early[]; .reads | not)' "$tmp/out" >/dev/null || exit 1
+jq -e '.uncovered == [] and .unlisted == [] and all(.early[]; .reads | not)' "$tmp/out" >/dev/null || exit 1

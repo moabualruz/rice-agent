@@ -133,6 +133,7 @@ all map-builds-is-an-object "$(bad '{"builds":{"goos":"linux"}}')" 'wrong type'
 all map-builds-is-null "$(bad '{"builds":null}')" 'wrong type'
 all map-builds-of-strings "$(bad '{"builds":["linux"]}')" 'wrong type'
 all map-reads-is-an-object "$(bad '{"reads":{"package":"./reader","paths":[]}}')" 'wrong type'
+all map-lists-with-paths "$(bad '{"lists":[{"package":"./reader","paths":[]}]}')" 'wrong type'
 all map-test-reads-is-an-object "$(bad '{"testReads":{"package":"./reader","paths":[]}}')" 'wrong type'
 all map-runs-is-an-object "$(bad '{"runs":{"package":"./runner","packages":[]}}')" 'wrong type'
 all map-is-a-list "$(bad '[]')" 'wrong type'
@@ -176,7 +177,27 @@ covered ignored-but-read 1 'alone reads docs/a.md' record . ./alone
 start; reads_test alone 'err = os.Chdir("../docs"); if err == nil { _, err = os.Stat("a.md") }'; commit
 covered read-after-chdir 1 'alone reads docs/a.md' record . ./alone
 start; reads_test alone '_, err = os.ReadDir("../docs")'; commit
-covered listed-directory 1 'alone reads docs/a.md' record . ./alone
+covered listed-directory-without-entry 1 'alone lists docs, but a file added there' record . ./alone
+jq '.lists = [{package: "./alone", dirs: ["docs"]}]' "$map" > "$tmp/lists.json"
+with_lists() { local map="$tmp/lists.json"; "$@"; }
+covered listed-directory 0 '0 without' with_lists record . ./alone
+listing="$(git rev-parse HEAD)"
+after_listing() { git checkout -q --detach "$listing"; "$@"; commit; "$tool" --map "$tmp/lists.json" "$listing" | short; }
+check listing-file-added 'alone' "$(after_listing put docs/b.md x)"
+check listing-directory-added 'alone' "$(after_listing put docs/new/file.txt x)"
+check listing-nested-directory-added 'alone' "$(after_listing put docs/new/deep/er/file.txt x)"
+check listing-neighbour-added '' "$(jq '.ignore += ["docsother/.*"]' "$tmp/lists.json" > "$tmp/l2.json"; git checkout -q --detach "$listing"; put docsother/file.txt x; commit; "$tool" --map "$tmp/l2.json" "$listing" | short)"
+check listing-file-modified '' "$(after_listing put docs/a.md changed)"
+start; put docs/sub/deep/b.md x; commit; listing="$(git rev-parse HEAD)"
+all listing-directory-deleted "$(after_listing git rm -qr docs/sub)" 'was removed'
+all listing-directory-renamed "$(after_listing git mv docs/sub docs/other)" 'was removed'
+start; put docs/sub/b.md x; reads_test alone 'err = filepath.WalkDir("../docs", func(string, fs.DirEntry, error) error { return nil })'
+perl -pi -e 's|^\t"os"|\t"io/fs"\n\t"path/filepath"|' alone/read_test.go; commit
+covered walked-tree 0 '0 without' with_lists record . ./alone
+jq '.lists = [{package: "./alone", dirs: ["docs/sub"]}]' "$map" > "$tmp/lists.json"
+covered walked-tree-partly-named 1 'alone lists docs, but' with_lists record . ./alone
+jq '.lists = [{package: "./alone", dirs: ["."]}]' "$map" > "$tmp/lists.json"
+covered whole-repository-named 0 '0 without' with_lists record . ./alone
 start; reads_test alone '_, err = os.ReadFile("../mid/mid.go")'; commit
 covered go-file-of-a-package-it-does-not-import 1 'alone reads mid/mid.go' record . ./alone
 start; reads_test mid '_, err = os.ReadFile("../core/core.go")'; commit
