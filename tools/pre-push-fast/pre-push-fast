@@ -15,6 +15,7 @@ usage() {
   cat <<'EOF'
 Usage: pre-push-fast [--hook] [--base REF]
        pre-push-fast --tree
+       pre-push-fast --history
        pre-push-fast --budget SECONDS LABEL -- COMMAND [ARG...]
 
 Check the change from BASE to HEAD: dashes, shell syntax, gofmt, go vet, golangci-lint when configured, and the tests of
@@ -27,6 +28,7 @@ Modes and options:
                 the pushed commit; vet, lint and tests need it checked out without other changes
   --base REF    branch the work will merge into (default origin/main)
   --tree        check the format and shell syntax of every tracked file, for the required CI check
+  --history     only look for secrets in the whole history of HEAD, for the required CI check; a shallow clone fails
   --budget      run COMMAND for at most SECONDS; fail when it fails or when its output shows a failure by then
   -h, --help    print this help and exit
 
@@ -65,6 +67,7 @@ case "${1:-}" in
         -h | --help) usage; exit 0 ;;
         --hook) hook=1 ;;
         --tree) mode=tree ;;
+        --history) mode=history ;;
         --base) [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error '--base needs a value'; base_ref="$2"; shift ;;
         *) usage_error "unknown argument: $1" ;;
       esac
@@ -166,6 +169,45 @@ static_checks() { # DIR
   fi
 }
 
+# Every commit counts: a secret that a later one removed is still pushed. Only the tip that the remote reported tells
+# what it already has; a remote-tracking ref may be stale or wrong.
+scan_secrets() { # COMMIT TIP_OF_THE_REMOTE
+  local range="$1" opts log="$tmp/scan" status=0 git_path
+  command -v gitleaks >/dev/null 2>&1 || die 'gitleaks is not installed; nothing is pushed without a secret scan'
+  if [[ ! "$2" =~ ^0*$ ]] && git cat-file -e "$2^{commit}" 2>/dev/null; then range="$2..$1"; fi
+  # A merge can add lines that are in none of its parents, and a plain log -p shows no merge at all.
+  opts="--diff-merges=first-parent --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ $range"
+  # gitleaks exits 0 and reports no leaks when the git log that it reads ends early, so its git is watched from here.
+  git_path="$(command -v git)"
+  mkdir -p "$tmp/watched"
+  : > "$tmp/git"
+  cat > "$tmp/watched/git" <<'WATCH'
+#!/usr/bin/env bash
+PATH="${PATH#*:}"
+# Only the log matters: gitleaks also asks for the address of a remote, which need not exist.
+case " $* " in *' log '*) ;; *) exec "$PRE_PUSH_GIT" "$@" ;; esac
+echo started >> "$PRE_PUSH_GIT_LOG"
+"$PRE_PUSH_GIT" "$@" || exit
+echo finished >> "$PRE_PUSH_GIT_LOG"
+WATCH
+  chmod +x "$tmp/watched/git"
+  PRE_PUSH_GIT="$git_path" PRE_PUSH_GIT_LOG="$tmp/git" PATH="$tmp/watched:$PATH" \
+    gitleaks git --no-banner --no-color --redact --log-opts="$opts" . > "$log" 2>&1 || status=$?
+  cat "$log" >&2
+  [ "$status" -eq 0 ] || die 'gitleaks found a secret or failed'
+  if grep -Eq '(^| )(ERR|FTL) |stderr is not empty' "$log"; then die 'the secret scan did not finish'; fi
+  grep -Eq '(^| )no leaks found$' "$log" || die 'the secret scan did not finish'
+  [ "$(grep -c '^started$' "$tmp/git")" -gt 0 ] && [ "$(grep -c '^started$' "$tmp/git")" = "$(grep -c '^finished$' "$tmp/git")" ] ||
+    die 'the secret scan did not finish: it did not read the whole git log'
+}
+
+if [ "$mode" = history ]; then
+  [ "$(git rev-parse --is-shallow-repository)" = false ] || die 'the history is not complete: this is a shallow clone'
+  head="$(git rev-parse --verify HEAD)" || die 'no HEAD commit'
+  scan_secrets "$head" ''
+  say 'history: no secret found'
+  exit 0
+fi
 if [ "$mode" = tree ]; then
   git -c core.quotePath=false ls-files -z > "$tmp/files" || die 'git ls-files failed'
   classify "$tmp/files" .
@@ -192,22 +234,6 @@ dash_check=()
 if [ -f scripts/check-no-dashes.sh ]; then dash_check=(bash scripts/check-no-dashes.sh)
 elif command -v check-no-dashes >/dev/null 2>&1; then dash_check=(check-no-dashes)
 else say 'check-no-dashes is not installed, the dash check is left to CI'; fi
-command -v gitleaks >/dev/null 2>&1 || die 'gitleaks is not installed; nothing is pushed without a secret scan'
-
-# Every commit counts: a secret that a later one removed is still pushed. Only the tip that the remote reported tells
-# what it already has; a remote-tracking ref may be stale or wrong.
-scan_secrets() { # COMMIT TIP_OF_THE_REMOTE
-  local range="$1" opts log="$tmp/scan" status=0
-  if [[ ! "$2" =~ ^0*$ ]] && git cat-file -e "$2^{commit}" 2>/dev/null; then range="$2..$1"; fi
-  # A merge can add lines that are in none of its parents, and a plain log -p shows no merge at all.
-  opts="--diff-merges=first-parent --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ $range"
-  gitleaks git --no-banner --no-color --redact --log-opts="$opts" . > "$log" 2>&1 || status=$?
-  cat "$log" >&2
-  [ "$status" -eq 0 ] || die 'gitleaks found a secret or failed'
-  # gitleaks exits 0 when the git log that it reads fails.
-  if grep -Eq '(^| )(ERR|FTL) |stderr is not empty' "$log"; then die 'the secret scan did not finish'; fi
-  grep -q 'no leaks found' "$log" || die 'the secret scan did not finish'
-}
 
 # Writes the files that differ between two commits to $tmp/files and those of the second commit below $tmp/tree.
 take_files() { # BASE COMMIT

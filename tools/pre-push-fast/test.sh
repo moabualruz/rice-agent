@@ -80,6 +80,7 @@ expect budget-exit-code 1 'failed' "$tool" --budget 9 js -- bash -c 'exit 3'
 # Secrets: a commit that a later one reverts is pushed all the same.
 start; change leak.txt 'PLANTED-SECRET\n'; git rm -q leak.txt; git commit -qm revert
 expect net-zero-secret 1 'gitleaks found a secret' "$tool"
+expect history-secret 1 'gitleaks found a secret' "$tool" --history
 
 # Pushed refs come from standard input.
 zero=0000000000000000000000000000000000000000
@@ -158,6 +159,15 @@ S
 broken --name-only; expect diff-error 1 'cannot determine the changed files' "$tool"
 broken merge-base; expect merge-base-error 1 'no merge base' "$tool"
 broken log; expect scanner-hides-git-error 1 'the secret scan did not finish' "$tool"
+# The git log of the scanner ends early without a word, as after a kill; gitleaks then reports no leaks.
+cat > "$tmp/bin/git" <<S
+#!/usr/bin/env bash
+PATH="\${PATH#$tmp/bin:}"
+for arg in "\$@"; do [ "\$arg" != log ] || { git "\$@" | head -n 5; exit 137; }; done
+exec git "\$@"
+S
+chmod +x "$tmp/bin/git"
+expect scanner-git-stops-silently 1 'it did not read the whole git log' "$tool" --history
 broken checkout-index; expect pushed-files-error 1 'cannot read the pushed files' "$tool"
 broken status; expect status-error 1 'git status failed' "$tool"
 broken ls-files; expect tree-list-error 1 'ls-files failed' "$tool" --tree
@@ -179,9 +189,14 @@ start; change ok.txt 'fine\n'; expect unfinished-scan 1 'found a secret or faile
 mkdir "$tmp/few"
 rm "$tmp/bin/gitleaks"
 for name in bash git awk grep mktemp rm cat dirname sort; do ln -s "$(command -v "$name")" "$tmp/few/$name"; done
+expect missing-scanner-history 1 'nothing is pushed without a secret scan' env PATH="$tmp/few" "$tool" --history
 expect missing-scanner 1 'nothing is pushed without a secret scan' env PATH="$tmp/few" "$tool"
 printf '#!/usr/bin/env bash\n' > "$tmp/bin/gitleaks"; chmod +x "$tmp/bin/gitleaks"
 expect silent-scanner 1 'the secret scan did not finish' "$tool"; rm "$tmp/bin/gitleaks"
+start; expect clean-history 0 'history: no secret found' "$tool" --history
+git clone -q --depth 1 "file://$PWD" "$tmp/shallow"
+# shellcheck disable=SC2016 # the inner bash expands its own arguments
+expect shallow-history 1 'shallow clone' bash -c 'cd "$1" && "$2" --history' _ "$tmp/shallow" "$tool"
 start; change a/a_test.go "$(tests 'time.Sleep(0)' 'time.Sleep(0)')"
 expect caller-goflags 0 'tests of 1 changed packages: ok' env GOFLAGS=-run=Nothing=bad "$tool"
 
