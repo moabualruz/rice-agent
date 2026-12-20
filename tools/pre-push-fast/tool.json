@@ -24,7 +24,8 @@
     "linux-amd64"
   ],
   "requires": [
-    "git >= 2.28"
+    "git >= 2.31",
+    "gitleaks >= 8.19"
   ],
   "test": "bash test.sh",
   "status": "trial",

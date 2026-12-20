@@ -5,11 +5,13 @@
 #
 # A package is affected when it or anything it imports changed, in any declared build; when its tests import
 # something affected; or when the map says it reads a changed path or runs an affected package. Everything else that
-# cannot be placed gives "all": an unknown file, a module change, a removed package, or any error.
+# cannot be placed gives "all": an unknown file, a module change, a deleted file that is not Go code (something may have
+# embedded it), a checkout with other changes, or any error.
 set -euo pipefail
 export LC_ALL=C
-# A caller's flags, such as -tags, must not change the graph; the map declares the builds.
-unset GOFLAGS
+# A caller's flags, such as -tags, must not change the graph; the map declares the builds. Unset or empty,
+# go would still use those of `go env -w`.
+export GOFLAGS=-buildvcs=auto
 
 usage() {
   cat <<'EOF'
@@ -36,7 +38,7 @@ written relative to the root, such as "./internal/api":
     "runs":   [{"package": "./internal/accept", "packages": ["./cmd/server"]}],
     "always": ["./internal/ciguard"]
   }
-"all" wins over the rest. "ignore" holds only for paths that belong to no package and that no package reads.
+"all" wins over the rest. "ignore" holds only for existing paths that belong to no package and that no package reads.
 
 Exit codes: 0 answer printed, 2 usage error, 3 git, go or jq is not installed.
 
@@ -75,6 +77,10 @@ trap 'rm -rf "$tmp"' EXIT
 base_commit="$(git rev-parse --verify --quiet "$base^{commit}")" || all "unknown base commit"
 head_commit="$(git rev-parse --verify --quiet "$head^{commit}")" || all "unknown head commit"
 [ "$head_commit" = "$(git rev-parse HEAD)" ] || all "the head commit is not checked out"
+
+# go list reads the files on disk, so they have to be those of the head commit.
+dirty="$(git status --porcelain --untracked-files=normal)" || all "git status failed"
+[ -z "$dirty" ] || all "the checkout has changes that are not in the head commit"
 
 printf '{}' > "$tmp/map"
 if [ -n "$map" ]; then jq -e . "$map" > "$tmp/map" 2>/dev/null || all "the map cannot be read"; fi
@@ -133,17 +139,25 @@ jq -cn --arg root "$root" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/c
           | [$reads[] | select(.paths as $re | $p | hits($re)) | .owner] as $readers
           | (if $p | hits($m.all // []) then {stop: "the map sends \($p) to every package"}
              elif $p | test("(^|/)(go\\.mod|go\\.sum|go\\.work|go\\.work\\.sum)$|(^|/)vendor/") then {stop: "module change in \($p)"}
-             elif $embeds[$p] then {code: $embeds[$p]}
-             elif $p | test("(^|/)testdata/") then
-               (if $p | startswith("testdata/") then "." else $p | sub("/testdata/.*$"; "") end) as $d
-               | if $byDir[$d] then {code: [$byDir[$d]]} else {} end
-             elif $p | endswith(".go") then
-               if $byDir[$p | dir] then (if $p | endswith("_test.go") then {tests: [$byDir[$p | dir]]} else {code: [$byDir[$p | dir]]} end)
-               elif $s == "D" then {stop: "package of \($p) was removed"} else {} end
-             else {} end) as $place
+             elif $s == "D" and (($p | endswith(".go") | not) or any($embeds | keys[]; endswith(".go"))) then
+               {stop: "\($p) was removed and may have been embedded"}
+             else
+               # A file can have several owners: the package of its directory and every package that embeds it.
+               ($embeds[$p] // []) as $embedders
+               | (if $p | test("(^|/)testdata/") then
+                    (if $p | startswith("testdata/") then "." else $p | sub("/testdata/.*$"; "") end) as $d
+                    | {code: [$byDir[$d] // empty]}
+                  elif $p | endswith(".go") then
+                    ($p | dir) as $d
+                    | if $byDir[$d] == null and $s == "D" then {stop: "package of \($p) was removed"}
+                      elif $p | endswith("_test.go") then {tests: [$byDir[$d] // empty]}
+                      else {code: [$byDir[$d] // empty]} end
+                  else {} end) as $own
+               | if $own.stop then $own else {code: (($own.code // []) + $embedders), tests: ($own.tests // [])} end
+             end) as $place
           | if $place.stop then $place
-            elif $place == {} and $readers == [] and ($p | hits($m.ignore // []) | not) then {stop: "\($p) belongs to no known package"}
-            else {code: (($place.code // []) + $readers), tests: ($place.tests // [])} end] as $placed
+            elif $place.code == [] and $place.tests == [] and $readers == [] and ($p | hits($m.ignore // []) | not) then {stop: "\($p) belongs to no known package"}
+            else {code: ($place.code + $readers), tests: $place.tests} end] as $placed
       | ([$placed[] | .stop // empty] | first) as $stop
       | if $stop then stop($stop) else
           (reduce ($rows[] | select(.test | not)) as $r ({}; .[$r.owner] += ($r.Deps // []))) as $imports

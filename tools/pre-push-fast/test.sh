@@ -14,16 +14,16 @@ cp "$here/../check-no-dashes/check-no-dashes" scripts/check-no-dashes.sh
 printf 'module example.test/m\n\ngo 1.24\n' > go.mod
 printf 'package a\n\nfunc A() int { return 1 }\n' > a/a.go
 printf 'package b\n\nimport "testing"\n\nfunc TestBroken(t *testing.T) { t.Fatal("unrelated package") }\n' > b/b_test.go
+# A harmless rule for the real scanner, so that no secret pattern has to live in this file.
+cat > .gitleaks.toml <<'C'
+title = "fixture"
+[[rules]]
+id = "fixture-only-marker"
+description = "marker of these tests"
+regex = '''PLANTED-[A-Z]+'''
+C
 git init -q -b main . && git add -A && git commit -qm base
 git update-ref refs/remotes/origin/main HEAD
-# A stand-in scanner, so that no real secret pattern has to live in this file: it reads the patch of every commit.
-cat > "$tmp/bin/gitleaks" <<'S'
-#!/usr/bin/env bash
-for arg in "$@"; do case "$arg" in --log-opts=*) range="${arg#--log-opts=}" ;; esac; done
-out="$(git log -p "$range")" || exit 1
-! grep -q '^+.*PLANTED-SECRET' <<< "$out"
-S
-chmod +x "$tmp/bin/gitleaks"
 export PATH="$tmp/bin:$PATH"
 
 fails=0
@@ -83,7 +83,7 @@ expect net-zero-secret 1 'gitleaks found a secret' "$tool"
 
 # Pushed refs come from standard input.
 zero=0000000000000000000000000000000000000000
-hook() { printf '%b' "$1" | "$tool" --hook; }
+hook() { local refs="$1"; shift; printf '%b' "$refs" | "$tool" --hook "$@"; }
 start; change leak.txt 'PLANTED-SECRET\n'; leaked="$(git rev-parse HEAD)"; start; change ok.txt 'fine\n'; clean="$(git rev-parse HEAD)"
 expect hook-other-ref-secret 1 'gitleaks found a secret' hook "refs/heads/x $leaked refs/heads/x $zero\n"
 expect hook-second-ref-secret 1 'gitleaks found a secret' hook "refs/heads/y $clean refs/heads/y $zero\nrefs/heads/x $leaked refs/heads/x $zero\n"
@@ -91,6 +91,49 @@ expect hook-clean 0 'fast checks passed' hook "refs/heads/y $clean refs/heads/y 
 expect hook-delete 0 'no commit is pushed' hook "(delete) $zero refs/heads/x $leaked\n"
 start
 expect hook-not-checked-out 0 'not checked out' hook "refs/heads/y $clean refs/heads/y $zero\n"
+
+# A merge can add a line that is in none of its parents.
+merge() { # number of side branches
+  local n sides=()
+  start; change base.txt 'x\n'
+  for ((n = 1; n <= $1; n++)); do
+    git checkout -q --detach origin/main; change "side$n.txt" 'x\n'; sides+=("$(git rev-parse HEAD)")
+  done
+  start; change top.txt 'x\n'
+  git merge -q --no-commit "${sides[@]}" >/dev/null 2>&1
+  printf 'PLANTED-SECRET\n' > evil.txt; git add evil.txt; git commit -qm merge; git rm -q evil.txt; git commit -qm gone
+}
+merge 1; expect merge-only-secret 1 'gitleaks found a secret' "$tool"
+merge 2; expect octopus-merge-secret 1 'gitleaks found a secret' "$tool"
+
+# What a push sends depends on the destination, not on origin/main.
+start; change leak.txt 'PLANTED-SECRET\n'; git rm -q leak.txt; git commit -qm gone; published="$(git rev-parse HEAD)"
+old="$(git rev-parse origin/main)"
+git update-ref refs/remotes/origin/main "$published"
+expect hook-older-destination 1 'gitleaks found a secret' hook "refs/heads/main $published refs/heads/main $old\n" --remote mirror
+expect hook-unfetched-remote 1 'gitleaks found a secret' hook "refs/heads/main $published refs/heads/main $zero\n" --remote mirror
+expect hook-unavailable-tip 1 'gitleaks found a secret' hook "refs/heads/main $published refs/heads/main 1111111111111111111111111111111111111111\n"
+change ok.txt 'fine\n'; next="$(git rev-parse HEAD)"
+expect hook-remote-has-it 0 'fast checks passed' hook "refs/heads/x $next refs/heads/x $zero\n" --remote origin
+expect hook-tip-has-it 0 'fast checks passed' hook "refs/heads/x $next refs/heads/x $published\n" --remote mirror
+git update-ref refs/remotes/origin/main "$old"
+expect hook-not-a-commit 1 'is not a commit' hook "refs/tags/t $(git rev-parse 'HEAD^{tree}') refs/tags/t $zero\n"
+
+# Format and syntax are those of the pushed commit, whatever the files on disk say.
+start; change a/a.go 'package a\nfunc  A() int { return 1 }\n'; gofmt -w a/a.go
+expect unstaged-fix-hides-nothing 1 'gofmt needed' "$tool"
+git checkout -q -- a/a.go; rm a/a.go; expect missing-file-hides-nothing 1 'gofmt needed' "$tool"; git checkout -q -- a/a.go
+start; change x.go 'package m\nfunc  X() {}\n'; unformatted="$(git rev-parse HEAD)"; start
+expect format-of-other-ref 1 'gofmt needed' hook "refs/heads/x $unformatted refs/heads/x $zero\n"
+
+# A deletion changes its package too.
+start; change a/init.go 'package a\n\nfunc init() { ready = true }\n\nvar ready bool\n'
+change a/state.go 'package a\n\nvar set bool\n'; change a/init.go 'package a\n\nfunc init() { set = true }\n'
+change a/a_test.go 'package a\n\nimport "testing"\n\nfunc TestSet(t *testing.T) {\n\tif !set {\n\t\tt.Fatal("not set")\n\t}\n}\n'
+git update-ref refs/remotes/origin/main HEAD; git rm -q a/init.go; git commit -qm gone
+expect deleted-go-file 1 'failed' "$tool"
+git rm -qr a; git commit -qm gone; expect deleted-package 0 'was removed' "$tool"
+git update-ref refs/remotes/origin/main "$old"
 
 # Errors while finding the changes stop the push.
 start; change ok.txt 'fine\n'
@@ -104,7 +147,11 @@ S
   chmod +x "$tmp/bin/git"
 }
 broken --name-only; expect diff-error 1 'cannot determine the changed files' "$tool"
-broken rev-list; expect rev-list-error 1 'cannot list the commits' "$tool"
+broken rev-list; expect rev-list-error 1 'cannot list the pushed commits' "$tool"
+broken log; expect scanner-hides-git-error 1 'the secret scan did not finish' "$tool"
+broken for-each-ref; expect tracking-refs-error 1 'cannot list the remote-tracking refs' "$tool" --remote origin
+broken checkout-index; expect pushed-files-error 1 'cannot read the pushed files' "$tool"
+broken status; expect status-error 1 'git status failed' "$tool"
 broken ls-files; expect tree-list-error 1 'ls-files failed' "$tool" --tree
 rm "$tmp/bin/git"
 start; change a/a_test.go "$(tests 'time.Sleep(0)' 'time.Sleep(0)')"
@@ -119,13 +166,30 @@ cat > "$tmp/bin/gitleaks" <<'S'
 #!/usr/bin/env bash
 kill -KILL $$
 S
+chmod +x "$tmp/bin/gitleaks"
 start; change ok.txt 'fine\n'; expect unfinished-scan 1 'found a secret or failed' "$tool"
 mkdir "$tmp/few"
+rm "$tmp/bin/gitleaks"
 for name in bash git awk grep mktemp rm cat dirname sort; do ln -s "$(command -v "$name")" "$tmp/few/$name"; done
 expect missing-scanner 1 'nothing is pushed without a secret scan' env PATH="$tmp/few" "$tool"
-printf '#!/usr/bin/env bash\n' > "$tmp/bin/gitleaks"
+printf '#!/usr/bin/env bash\n' > "$tmp/bin/gitleaks"; chmod +x "$tmp/bin/gitleaks"
+expect silent-scanner 1 'the secret scan did not finish' "$tool"; rm "$tmp/bin/gitleaks"
 start; change a/a_test.go "$(tests 'time.Sleep(0)' 'time.Sleep(0)')"
 expect caller-goflags 0 'tests of 1 changed packages: ok' env GOFLAGS=-run=Nothing=bad "$tool"
+
+printf 'GOFLAGS=-run=Nothing=bad\n' > "$tmp/goenv"
+expect go-env-goflags 0 'tests of 1 changed packages: ok' env GOENV="$tmp/goenv" "$tool"
+expect child-exits-124 1 'self: failed' "$tool" --budget 30 self -- bash -c 'exit 124'
+expect budget-really-spent 0 'budget spent without a failure' "$tool" --budget 1 slow -- sleep 41.7
+for ((i = 0; i < 20; i++)); do pgrep -f 'sleep 41[.]7' >/dev/null || break; sleep 0.1; done
+expect no-process-left 1 '' pgrep -f 'sleep 41[.]7'
+expect kill-what-ignores-the-limit 0 'budget spent without a failure' "$tool" --budget 1 stubborn -- bash -c 'trap "" TERM; sleep 43.7 & wait; sleep 43.7'
+expect no-stubborn-process-left 1 '' pgrep -f 'sleep 43[.]7'
+expect tap-failure-then-slow 1 'tap: failed' "$tool" --budget 1 tap -- bash -c 'echo "not ok 1 - x"; sleep 9'
+expect lint-finding-then-slow 1 'lint: failed' "$tool" --budget 1 lint -- bash -c 'echo "a/a.go:3:1: unused (unused)"; sleep 9'
+expect unreadable-log 1 'gone: failed' "$tool" --budget 1 gone -- bash -c 'rm -f "$(dirname "$(ps -o args= -p $PPID | grep -o "[^ ]*/ended" | head -1)")/log"; sleep 9'
+printf '\n' >> a/a.go; expect dirty-tree-tests 0 'vet, lint and tests are left to CI' "$tool"; git checkout -q -- a/a.go
+: > forgotten.go; expect untracked-file-tests 0 'vet, lint and tests are left to CI' "$tool"; rm forgotten.go
 
 start; expect tree-clean 0 'Go files formatted' "$tool" --tree
 change .githooks/pre-push '#!/bin/sh\nif true; then\n'; expect tree-hook-syntax 1 'shell syntax' "$tool" --tree

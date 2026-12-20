@@ -67,6 +67,13 @@ jobs:
           shellcheck --version | sed -n 2p
           jq --version
 
+      - name: Secret scanner for the tool gates and tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOFLAGS= GOBIN="$RUNNER_TEMP/tools" go install github.com/zricethezav/gitleaks/v8@v8.30.0
+          echo "$RUNNER_TEMP/tools" >> "$GITHUB_PATH"
+
       - name: Vet
         shell: bash
         run: env -u GOFLAGS go vet ./...

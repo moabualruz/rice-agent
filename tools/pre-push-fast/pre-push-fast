@@ -8,21 +8,24 @@
 # pushed secret cannot be taken back. Only another missing tool or a spent budget without a finding is left to CI, and
 # that is printed.
 set -euo pipefail
-# A caller's flags must not change what is built or tested.
-unset GOFLAGS
+# A caller's flags must not change what is built or tested. Unset or empty, go would still use those of `go env -w`.
+export GOFLAGS=-p=4
 
 usage() {
   cat <<'EOF'
-Usage: pre-push-fast [--hook] [--base REF]
+Usage: pre-push-fast [--hook [--remote NAME]] [--base REF]
        pre-push-fast --tree
        pre-push-fast --budget SECONDS LABEL -- COMMAND [ARG...]
 
-Check the commits between BASE and HEAD: dashes, secrets in every commit, shell syntax, gofmt, go vet, golangci-lint
-when configured, and the tests of the changed Go packages. Run it inside the repository.
+Check the commits between BASE and HEAD: secrets in every commit, dashes added by the whole change, shell syntax,
+gofmt, go vet, golangci-lint when configured, and the tests of the changed Go packages. Run it inside the repository.
 
 Modes and options:
-  --hook        read the pushed refs from standard input as Git gives them to a pre-push hook. Every pushed commit is
-                scanned for secrets and dashes; the other checks need the pushed commit to be the one checked out
+  --hook        read the pushed refs from standard input as Git gives them to a pre-push hook. Every commit that the
+                remote does not have yet is scanned for secrets, merge resolutions included. Format and syntax are
+                read from the pushed commit; vet, lint and tests need it checked out without other changes
+  --remote NAME the remote of the push, the first argument of the hook. Its tracking refs tell which commits it has;
+                without it, or for a remote that was never fetched, a new ref is scanned with its whole history
   --base REF    branch the work will merge into (default origin/main)
   --tree        check the format and shell syntax of every tracked file, for the required CI check
   --budget      run COMMAND for at most SECONDS; fail when it fails or when its output shows a failure by then
@@ -40,14 +43,14 @@ scripts/go-test-ldflags.sh, when that file exists, is passed to go test as -ldfl
 Exit codes: 0 no finding, 1 finding, missing secret scanner or failure to determine the changes, 2 usage error, 3 git is not installed.
 
 Example (.githooks/pre-push):
-  exec bash scripts/pre-push-fast.sh --hook
+  exec bash scripts/pre-push-fast.sh --hook --remote "$1"
 EOF
 }
 say() { printf 'pre-push: %s\n' "$*"; }
 die() { printf 'pre-push: %s\n' "$*" >&2; exit 1; }
 usage_error() { echo "pre-push: $1" >&2; echo "Run 'pre-push-fast --help' for usage." >&2; exit 2; }
 
-mode=range hook=0 base_ref=origin/main
+mode=range hook=0 remote="" base_ref=origin/main
 case "${1:-}" in
   --budget)
     [ "$#" -ge 5 ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] && [ "$4" = -- ] || usage_error '--budget needs SECONDS LABEL -- COMMAND'
@@ -59,6 +62,7 @@ case "${1:-}" in
         -h | --help) usage; exit 0 ;;
         --hook) hook=1 ;;
         --tree) mode=tree ;;
+        --remote) [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error '--remote needs a value'; remote="$2"; shift ;;
         --base) [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error '--base needs a value'; base_ref="$2"; shift ;;
         *) usage_error "unknown argument: $1" ;;
       esac
@@ -71,22 +75,34 @@ command -v git >/dev/null 2>&1 || { echo 'pre-push: git is not installed' >&2; e
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-# What a failure looks like in the output of go test -json, go test, vitest, jest, node --test and tsc.
-failure='"Action":"(fail|build-fail)"|^(--- FAIL|FAIL|panic:)|error TS[0-9]+|✖|✗|×|(^|[^0-9.])[1-9][0-9]* (failed|failing)|(^| )FAIL '
+# What a failure looks like in the output of go test -json, go test, vitest, jest, node --test, TAP, tsc and linters that
+# print path:line: message.
+failure='"Action":"(fail|build-fail)"|^(--- FAIL|FAIL|panic:)|error TS[0-9]+|✖|✗|×|(^|[^0-9.])[1-9][0-9]* (failed|failing)|(^| )FAIL |^ *not ok|^[^ :{]+\.[A-Za-z]+:[0-9]+(:[0-9]+)?[: ]'
 budgeted() { # SECONDS LABEL COMMAND...
-  local seconds="$1" label="$2" log="$tmp/log" status=0
+  local seconds="$1" label="$2" log="$tmp/log" ended="$tmp/ended" status=0 started found=0
   shift 2
   if ! command -v timeout >/dev/null 2>&1; then say "$label: no timeout command, left to CI"; return 0; fi
-  timeout "$seconds" "$@" >"$log" 2>&1 || status=$?
-  if [ "$status" -eq 0 ]; then say "$label: ok"; return 0; fi
-  if [ "$status" -eq 124 ] && ! grep -Eq "$failure" "$log"; then
-    say "$label: ${seconds}s budget spent without a failure, the rest is left to CI"
-    return 0
+  rm -f "$ended"
+  started=$SECONDS
+  # The inner shell leaves a mark when the command ended by itself, because a command may exit 124 like timeout does.
+  # It waits for a command that the time limit stops, so that -k can kill one that ignores the first signal.
+  # shellcheck disable=SC2016 # the inner shell expands these
+  timeout -k 5 "$seconds" bash -c 'limit=0; trap "limit=1" TERM; ended="$1"; shift
+    "$@"; status=$?
+    [ "$limit" = 1 ] || : > "$ended"
+    exit "$status"' _ "$ended" "$@" >"$log" 2>&1 || status=$?
+  if [ "$status" -eq 0 ] && [ -e "$ended" ]; then say "$label: ok"; return 0; fi
+  if [ ! -e "$ended" ] && [ $((SECONDS - started)) -ge "$seconds" ]; then
+    grep -Eq "$failure" "$log" || found=$?
+    if [ "$found" -eq 1 ]; then
+      say "$label: ${seconds}s budget spent without a failure, the rest is left to CI"
+      return 0
+    fi
   fi
   if grep -q '^{"' "$log" && command -v jq >/dev/null 2>&1; then
     jq -Rrj 'fromjson? // {Output: (. + "\n")} | .Output // empty' "$log" >&2
   else
-    cat "$log" >&2
+    cat "$log" >&2 || true
   fi
   printf 'pre-push: %s: failed\n' "$label" >&2
   return 1
@@ -101,12 +117,13 @@ fi
 root="$(git rev-parse --show-toplevel)" || die 'not a Git checkout'
 cd "$root"
 
-# Sets go_files and scripts from a NUL-separated list; vendored and fixture trees are not this repository's code.
+# Sets go_files and scripts from a NUL-separated list of paths below the directory $2; vendored and fixture trees are
+# not this repository's code.
 classify() {
   local path first
   go_files=() scripts=()
   while IFS= read -r -d '' path; do
-    [ -f "$path" ] || continue
+    [ -f "$2/$path" ] && [ ! -L "$2/$path" ] || continue
     case "/$path" in */vendor/* | */testdata/* | */node_modules/*) continue ;; esac
     case "${path##*/}" in
       *.go) go_files+=("$path") ;;
@@ -114,41 +131,47 @@ classify() {
       *.*) ;;
       *)
         first=''
-        IFS= read -r first < "$path" 2>/dev/null || true
+        IFS= read -r first < "$2/$path" 2>/dev/null || true
         case "$first" in '#!'*[/\ ]bash* | '#!'*[/\ ]sh | '#!'*[/\ ]sh\ *) scripts+=("$path") ;; esac
         ;;
     esac
   done < "$1"
 }
-static_checks() {
+static_checks() { # DIR
   local path unformatted bad=0
-  for path in ${scripts[@]+"${scripts[@]}"}; do bash -n "$path" || bad=1; done
+  for path in ${scripts[@]+"${scripts[@]}"}; do (cd "$1" && bash -n "./$path") || bad=1; done
   [ "$bad" = 0 ] || die 'shell syntax errors'
   if [ "${#go_files[@]}" -gt 0 ]; then
     command -v gofmt >/dev/null 2>&1 || die 'gofmt is not installed'
-    unformatted="$(gofmt -l "${go_files[@]}")" || die 'gofmt cannot read the Go files'
+    unformatted="$(cd "$1" && gofmt -l "${go_files[@]}")" || die 'gofmt cannot read the Go files'
     [ -z "$unformatted" ] || { printf '%s\n' "$unformatted" >&2; die 'gofmt needed for the files above'; }
   fi
 }
 
 if [ "$mode" = tree ]; then
   git -c core.quotePath=false ls-files -z > "$tmp/files" || die 'git ls-files failed'
-  classify "$tmp/files"
-  static_checks
+  classify "$tmp/files" .
+  static_checks .
   say "tree: ${#go_files[@]} Go files formatted, ${#scripts[@]} shell scripts parse"
   exit 0
 fi
 
 head="$(git rev-parse --verify HEAD)" || die 'no HEAD commit'
-commits=()
+commits=() old_tips=()
 if [ "$hook" = 1 ]; then
-  while read -r local_ref local_commit _ _; do
+  while read -r local_ref local_oid _ remote_oid; do
     [ -n "$local_ref" ] || continue
-    [[ "$local_commit" =~ ^0+$ ]] || commits+=("$local_commit")
+    [[ "$local_oid" =~ ^0+$ ]] && continue # the push deletes this ref
+    commits+=("$(git rev-parse --verify --quiet "$local_oid^{commit}")") || die "$local_ref is not a commit"
+    old_tips+=("$remote_oid")
   done
   [ "${#commits[@]}" -gt 0 ] || { say 'no commit is pushed'; exit 0; }
 else
-  commits=("$head")
+  commits=("$head") old_tips=('')
+fi
+known=''
+if [ -n "$remote" ]; then
+  known="$(git for-each-ref --format='%(objectname)' "refs/remotes/$remote/")" || die 'cannot list the remote-tracking refs'
 fi
 
 dash_check=()
@@ -157,29 +180,67 @@ elif command -v check-no-dashes >/dev/null 2>&1; then dash_check=(check-no-dashe
 else say 'check-no-dashes is not installed, the dash check is left to CI'; fi
 command -v gitleaks >/dev/null 2>&1 || die 'gitleaks is not installed; nothing is pushed without a secret scan'
 
+# Secrets are looked for in every commit: one that a later commit removed is still pushed.
+scan_secrets() { # REVISION...
+  local count opts log="$tmp/scan" status=0
+  count="$(git rev-list --count "$@" --)" || die 'cannot list the pushed commits'
+  [ "$count" -gt 0 ] || return 0
+  # A merge can add lines that are in none of its parents, and a plain log -p shows no merge at all.
+  opts="--diff-merges=first-parent --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ $*"
+  gitleaks git --no-banner --no-color --redact --log-opts="$opts" . > "$log" 2>&1 || status=$?
+  cat "$log" >&2
+  [ "$status" -eq 0 ] || die 'gitleaks found a secret or failed'
+  # gitleaks exits 0 when the git log that it reads fails.
+  if grep -Eq '(^| )(ERR|FTL) |stderr is not empty' "$log"; then die 'the secret scan did not finish'; fi
+  grep -q 'no leaks found' "$log" || die 'the secret scan did not finish'
+}
+
+# Writes the files that differ between two commits to $tmp/files and those of the second commit below $tmp/tree.
+take_files() { # BASE COMMIT
+  git -c core.quotePath=false diff --name-only --no-renames --no-ext-diff -z "$1" "$2" -- > "$tmp/files" ||
+    die 'cannot determine the changed files'
+  git -c core.quotePath=false diff --name-only --no-renames --no-ext-diff --diff-filter=d -z "$1" "$2" -- > "$tmp/present" ||
+    die 'cannot determine the changed files'
+  rm -rf "$tmp/tree" "$tmp/index"
+  mkdir "$tmp/tree"
+  GIT_INDEX_FILE="$tmp/index" git read-tree "$2" || die 'cannot read the pushed commit'
+  GIT_INDEX_FILE="$tmp/index" git checkout-index -q -z --stdin --prefix="$tmp/tree/" < "$tmp/present" || die 'cannot read the pushed files'
+}
+
 checked_out=0 head_base=''
-for commit in "${commits[@]}"; do
+for ((i = 0; i < ${#commits[@]}; i++)); do
+  commit="${commits[$i]}" old_tip="${old_tips[$i]}"
   base="$(git merge-base "$commit" "$base_ref")" || die "no merge base of $commit with $base_ref; run git fetch"
-  count="$(git rev-list --count "$base..$commit")" || die "cannot list the commits of $commit"
-  # Secrets are looked for in every commit: one that a later commit removed is still pushed.
-  if [ "$count" -gt 0 ]; then
-    gitleaks git --no-banner --redact --log-opts="$base..$commit" . || die 'gitleaks found a secret or failed'
+  if [ "$hook" = 0 ]; then
+    scan_secrets "$base..$commit"
+  else
+    exclude=()
+    if [[ ! "$old_tip" =~ ^0*$ ]] && git cat-file -e "$old_tip^{commit}" 2>/dev/null; then exclude+=("^$old_tip"); fi
+    while IFS= read -r oid; do [ -z "$oid" ] || exclude+=("^$oid"); done <<< "$known"
+    scan_secrets "$commit" ${exclude[@]+"${exclude[@]}"}
   fi
   if [ "${#dash_check[@]}" -gt 0 ]; then "${dash_check[@]}" "$base..$commit" || die 'dash check failed'; fi
+  take_files "$base" "$commit"
+  classify "$tmp/present" "$tmp/tree"
+  static_checks "$tmp/tree"
   if [ "$commit" = "$head" ]; then checked_out=1 head_base="$base"; fi
 done
-if [ "$checked_out" = 0 ]; then say 'the pushed commit is not checked out: format, vet and tests are left to CI'; exit 0; fi
-
-git -c core.quotePath=false diff --name-only --no-renames --no-ext-diff --diff-filter=ACMR -z "$head_base" "$head" -- > "$tmp/files" ||
-  die 'cannot determine the changed files'
+if [ "$checked_out" = 0 ]; then say 'the pushed commit is not checked out: vet, lint and tests are left to CI'; exit 0; fi
+dirty="$(git status --porcelain --untracked-files=normal)" || die 'git status failed'
+if [ -n "$dirty" ]; then say 'the checkout has other changes than the pushed commit: vet, lint and tests are left to CI'; exit 0; fi
+take_files "$head_base" "$head"
 [ -s "$tmp/files" ] || { say "no file differs from $base_ref"; exit 0; }
-classify "$tmp/files"
-static_checks
+# A deleted Go file changes its package as well.
+go_files=()
+while IFS= read -r -d '' path; do
+  case "/$path" in */vendor/* | */testdata/* | */node_modules/*) ;; *.go) go_files+=("$path") ;; esac
+done < "$tmp/files"
 
 packages=()
 if [ "${#go_files[@]}" -gt 0 ] && [ -f go.mod ]; then
   for path in "${go_files[@]}"; do
     dir="$(dirname "$path")"
+    if [ ! -d "$dir" ]; then say "$dir was removed, its importers are left to CI" >&2; continue; fi
     # A nested module is not part of this one; CI checks it.
     module="$dir"
     while [ "$module" != . ] && [ ! -f "$module/go.mod" ]; do module="$(dirname "$module")"; done
