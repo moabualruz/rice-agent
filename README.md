@@ -94,6 +94,8 @@ verified. The GitHub repository rename is a coordinator step after this local mi
 | Tool | Use when |
 | --- | --- |
 | `check-no-dashes` | gating staged changes, a range or the tree against em and en dashes |
+| `pre-push-fast` | a pre-push hook should check what a push changes in seconds; CI stays the gate |
+| `affected-go-packages` | CI should test only the Go packages a change can affect, and everything when unsure |
 | `host-run` | running a command or script on a configured remote host (fish-safe, stdin bound) |
 | `job-watch` | running and observing a long local job without hand-written poll loops |
 | `pr-flow` | checking, watching and landing pull requests and workflow runs |

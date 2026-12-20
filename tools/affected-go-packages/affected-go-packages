@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# affected-go-packages: the Go packages whose tests a change can affect, or "all" when that cannot be proven.
+#
+# Canonical home: rice-agent tools/affected-go-packages. Repositories vendor this file unchanged.
+#
+# Only two kinds of change are narrowed: Go files that were added or modified in a known package, and paths that the map
+# names. A package is affected when it or anything it imports changed, in any declared build; when its tests import
+# something affected; or when the map says it reads a changed path or runs an affected package. Everything else gives
+# "all": a deletion or rename, any other file, also one below the directory of a package, a file that a package embeds, a module change, a checkout with other
+# changes, or any error.
+set -euo pipefail
+export LC_ALL=C
+# A caller's flags, such as -tags, must not change the graph; the map declares the builds. Unset or empty,
+# go would still use those of `go env -w`.
+export GOFLAGS=-buildvcs=auto
+
+usage() {
+  cat <<'EOF'
+Usage: affected-go-packages [--root DIR] [--head COMMIT] [--map FILE] BASE
+
+Print one JSON object for the change BASE..HEAD:
+  {"all":true,"reason":"..."}            run every package
+  {"all":false,"packages":["..."]}       run these import paths; an empty list means none
+An error in the selection itself also prints "all" and exits 0, so a caller cannot skip tests by accident.
+
+Options:
+  --root DIR      repository (default: the one that holds the current directory)
+  --head COMMIT   end of the change (default HEAD); it must be the commit that is checked out
+  --map FILE      JSON map of what the import graph cannot see; a relative path is below the root
+  -h, --help      print this help and exit
+
+Map (every key is optional; unknown keys give "all"). Paths are regular expressions for the whole path; packages are
+written relative to the root, such as "./internal/api":
+  {
+    "builds": [{"goos": "linux", "tags": "race"}, {"goos": "windows", "goarch": "arm64", "cgo": "0"}],
+    "all":    ["scripts/go-test\\.sh"],
+    "ignore": ["docs/.*", ".*\\.md"],
+    "reads":  [{"package": "./internal/parity", "paths": ["docs/matrix\\.md"]}],
+    "runs":   [{"package": "./internal/accept", "packages": ["./cmd/server"]}],
+    "always": ["./internal/ciguard"]
+  }
+The map cannot narrow a deletion, a module change, an embedded file
+or a file that is not Go code below the directory of a package other than the root.
+
+Exit codes: 0 answer printed, 2 usage error, 3 git, go or jq is not installed.
+
+Example:
+  affected-go-packages --map .github/affected-go.json HEAD^1
+EOF
+}
+usage_error() { echo "affected-go-packages: $1" >&2; echo "Run 'affected-go-packages --help' for usage." >&2; exit 2; }
+
+root="" head=HEAD map="" base=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h | --help) usage; exit 0 ;;
+    --root | --head | --map)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error "$1 needs a value"
+      case "$1" in --root) root="$2" ;; --head) head="$2" ;; --map) map="$2" ;; esac
+      shift
+      ;;
+    -*) usage_error "unknown option: $1" ;;
+    *) [ -z "$base" ] || usage_error "one BASE only: $1"; base="$1" ;;
+  esac
+  shift
+done
+[ -n "$base" ] || usage_error "BASE is missing"
+for dep in git go jq; do command -v "$dep" >/dev/null 2>&1 || { echo "affected-go-packages: $dep is not installed" >&2; exit 3; }; done
+
+all() { jq -cn --arg reason "$1" '{all: true, reason: $reason}'; exit 0; }
+
+root="$(cd "${root:-.}" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null)" || all "not a Git checkout"
+cd "$root" || all "cannot enter the checkout"
+root="$(pwd -P)"
+cd "$root"
+tmp="$(mktemp -d)" || all "no temporary directory"
+trap 'rm -rf "$tmp"' EXIT
+
+base_commit="$(git rev-parse --verify --quiet "$base^{commit}")" || all "unknown base commit"
+head_commit="$(git rev-parse --verify --quiet "$head^{commit}")" || all "unknown head commit"
+[ "$head_commit" = "$(git rev-parse HEAD)" ] || all "the head commit is not checked out"
+
+# go list reads the files on disk, so they have to be those of the head commit.
+dirty="$(git status --porcelain --untracked-files=normal)" || all "git status failed"
+[ -z "$dirty" ] || all "the checkout has changes that are not in the head commit"
+
+printf '{}' > "$tmp/map"
+if [ -n "$map" ]; then jq -e . "$map" > "$tmp/map" 2>/dev/null || all "the map cannot be read"; fi
+jq -e 'def strings_only: type == "array" and all(.[]; type == "string");
+  type == "object" and all(.[]; type == "array") and all((.builds, .reads, .runs) // [] | .[]; type == "object")
+  and (keys - ["all","always","builds","ignore","reads","runs"]) == []
+  and all((.all, .ignore, .always) // []; strings_only)
+  and all((.reads // [])[]; keys == ["package","paths"] and (.paths | strings_only))
+  and all((.runs // [])[]; keys == ["package","packages"] and (.packages | strings_only))
+  and all((.builds // [])[]; (keys - ["cgo","goarch","goos","tags"]) == [] and all(.[]; type == "string"))' \
+  "$tmp/map" >/dev/null 2>&1 || all "the map has an unknown key or a wrong type"
+
+git -c core.quotePath=false diff --name-status --no-renames --no-ext-diff -z "$base_commit" "$head_commit" -- > "$tmp/diff" || all "git diff failed"
+jq -Rs 'split("\u0000") | .[:-1] | [range(0; length; 2) as $i | {status: .[$i], path: .[$i + 1]}]' < "$tmp/diff" > "$tmp/changes" || all "the diff cannot be read"
+[ "$(jq length "$tmp/changes")" -gt 0 ] || all "no changed files found"
+
+builds="$(jq -r '(.builds // [{}])[] | [.goos // "", .goarch // "", .cgo // "", .tags // ""] | join("|")' "$tmp/map")"
+: > "$tmp/list"
+while IFS='|' read -r goos goarch cgo tags; do
+  (
+    if [ -n "$goos" ]; then export GOOS="$goos"; fi
+    if [ -n "$goarch" ]; then export GOARCH="$goarch"; fi
+    if [ -n "$cgo" ]; then export CGO_ENABLED="$cgo"; fi
+    go list -e -test -tags "$tags" -json=ImportPath,Name,Dir,ForTest,Module,Deps,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Error,DepsErrors,Standard ./...
+  ) >> "$tmp/list" 2> "$tmp/list.err" || all "go list failed"
+done <<< "$builds"
+
+jq -cn --arg root "$root" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/changes" --slurpfile list "$tmp/list" '
+  def bare: sub(" \\[.*\\]$"; "");
+  def set: reduce .[] as $k ({}; .[$k] = true);
+  def hits($patterns): . as $p | any($patterns[]; . as $re | $p | test("^(?:" + $re + ")$"));
+  def dir: if contains("/") then sub("/[^/]*$"; "") else "." end;
+  def stop($why): {all: true, reason: $why};
+  $map[0] as $m | $changes[0] as $changes
+  | [$list[] | select(.Standard | not)
+      | .rel = (if .Dir == $root then "." else .Dir | ltrimstr($root + "/") end)
+      | .test = ((.ForTest // "") != "" or (.Name == "main" and (.ImportPath | endswith(".test"))))
+      | .owner = (if (.ForTest // "") != "" then .ForTest elif .test then .ImportPath | rtrimstr(".test") else .ImportPath | bare end)] as $rows
+  # A package that a build excludes completely is not an error of the change.
+  | [$rows[] | select((.Error.Err // "") != "" and (.Error.Err | test("build constraints exclude all Go files") | not))] as $broken
+  | [$rows[] | select((.DepsErrors // []) | length > 0)] as $brokenDeps
+  | if ($rows | length) == 0 then stop("go list found no packages")
+    # go list calls the test program of foo "foo.test"; a real package of that name cannot be told apart from it.
+    elif any($rows[]; (.rel | endswith(".test")) or ((.Module.Path // "") | endswith(".test"))) then stop("a package or module is named like a test program")
+    elif ($broken | length) > 0 then stop("go list cannot load " + $broken[0].ImportPath)
+    elif ($brokenDeps | length) > 0 then stop("go list cannot load an import of " + $brokenDeps[0].ImportPath)
+    else
+      (reduce $rows[] as $r ({}; .[$r.rel] = $r.owner)) as $byDir
+      | ($byDir | [.[]] | set) as $known
+      | def named: . as $name | (if . == "." or . == "./" then "." else ltrimstr("./") | rtrimstr("/") end) as $rel
+          | $byDir[$rel] // error("the map names " + $name + ", which is not a package");
+        # The root package does not count: every file would be in its tree.
+        def in_package_tree: split("/") as $parts | any(range(1; $parts | length); $byDir[$parts[:.] | join("/")]);
+      ([$rows[] | .rel as $d | ((.EmbedFiles // []) + (.TestEmbedFiles // []) + (.XTestEmbedFiles // []))[]
+          | if $d == "." then . else $d + "/" + . end] | set) as $embedded
+      | [($m.reads // [])[] | {owner: (.package | named), paths}] as $reads
+      | [($m.runs // [])[] | {owner: (.package | named), packages: [.packages[] | named]}] as $runs
+      | [($m.always // [])[] | named] as $always
+      # Place every changed path: the packages whose code it is, and those where only the tests changed.
+      | [$changes[] | .path as $p | .status as $s
+          | [$reads[] | select(.paths as $re | $p | hits($re)) | .owner] as $readers
+          | (if $p | hits($m.all // []) then {stop: "the map sends \($p) to every package"}
+             elif $p | test("(^|/)(go\\.mod|go\\.sum|go\\.work|go\\.work\\.sum)$|(^|/)vendor/") then {stop: "module change in \($p)"}
+             elif $s != "A" and $s != "M" then {stop: "\($p) was removed, renamed or changed its type"}
+             elif $embedded[$p] then {stop: "\($p) is embedded"}
+             elif ($p | endswith(".go")) and $byDir[$p | dir] then
+               [$byDir[$p | dir]] as $own | if $p | endswith("_test.go") then {tests: $own} else {code: $own} end
+             elif $p | in_package_tree then {stop: "\($p) is another file in the tree of a package"}
+             else {} end) as $place
+          | if $place.stop then $place
+            elif $place == {} and $readers == [] and ($p | hits($m.ignore // []) | not) then {stop: "\($p) is not Go code of a known package"}
+            else {code: (($place.code // []) + $readers), tests: ($place.tests // [])} end] as $placed
+      | ([$placed[] | .stop // empty] | first) as $stop
+      | if $stop then stop($stop) else
+          (reduce ($rows[] | select(.test | not)) as $r ({}; .[$r.owner] += ($r.Deps // []))) as $imports
+          | (reduce ($rows[] | select(.test)) as $r ({}; .[$r.owner] += [($r.Deps // [])[] | bare])) as $testImports
+          | def grow: . as $hit | (. + ([$known | keys[] | . as $o | select($hit[$o] | not)
+                | select(any(($imports[$o] // [])[]; $hit[.]) or any($runs[] | select(.owner == $o) | .packages[]; $hit[.]))] | set)) as $next
+              | if ($next | length) == ($hit | length) then $hit else $next | grow end;
+          ([$placed[].code[]] | set | grow) as $code
+          | [$known | keys[] | . as $o | select($code[$o] or any(($testImports[$o] // [])[]; $code[.]))]
+          | {all: false, packages: (. + [$placed[].tests[]] + $always | unique)}
+        end
+    end' > "$tmp/out" 2> "$tmp/out.err" || all "selection failed: $(head -c 200 "$tmp/out.err" | tr '\n' ' ')"
+cat "$tmp/out"

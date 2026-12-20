@@ -1,0 +1,43 @@
+{
+  "schema": "tool/v1",
+  "name": "affected-go-packages",
+  "summary": "Use when CI should test only the Go packages a change can affect.",
+  "intents": [
+    "affected go packages",
+    "test only what changed",
+    "select go tests from a diff",
+    "reverse dependencies of changed packages"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "affected-go-packages",
+  "language": "bash",
+  "side_effects": "read",
+  "exit_codes": {
+    "0": "answer printed, also when it is all",
+    "2": "usage error",
+    "3": "git, go or jq is not installed"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "git >= 2.28",
+    "go >= 1.24",
+    "jq >= 1.7"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "ratchet",
+      "reason": "selects packages from the import graph; ratchet compares a metric"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-20",
+    "builder": "claude-opus-5-5",
+    "task": "rice-kb:.scratch/rice-products-ci-speed/issues/01-faster-gates-and-fast-pre-push.md"
+  }
+}
