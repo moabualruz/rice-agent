@@ -243,6 +243,9 @@ covered no-logs 1 'there is no log' bash -c 'mkdir -p "$1" && "$2" --check-reads
 start; reads_test alone '_, err = os.Getwd()'; commit
 cacheable() { local logs; logs="$(mktemp -d "$tmp/logs.XXXXXX")"; go test -exec "$tool --record $logs" ./alone > /dev/null; "$tool" --map "$map" --check-reads "$logs" ./alone 2>&1; }
 covered cacheable-run-keeps-the-log 0 '0 without' cacheable
+start; reads_test alone 'if os.Getenv("GOFLAGS") != "-mod=mod" || os.Getenv("LC_ALL") != "POSIX" { err = os.ErrInvalid }'; commit
+callers_environment() { GOFLAGS=-mod=mod LC_ALL=POSIX record . ./alone; }
+covered a-recorded-test-keeps-the-environment 0 '0 without' callers_environment
 
 got=0; "$tool" --nope > /dev/null 2>&1 || got=$?; check usage-error 2 "$got"
 got=0; "$tool" > /dev/null 2>&1 || got=$?; check missing-base 2 "$got"
