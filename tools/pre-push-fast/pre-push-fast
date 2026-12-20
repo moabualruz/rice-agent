@@ -71,31 +71,44 @@ esac
 command -v git >/dev/null 2>&1 || { echo 'pre-push: git is not installed' >&2; exit 3; }
 
 tmp="$(mktemp -d)"
-trap 'rm -rf "$tmp"' EXIT
+running=''
+trap '[ -z "$running" ] || kill -KILL -- "-$running" 2>/dev/null; rm -rf "$tmp"' EXIT
+trap 'exit 1' INT TERM HUP
 
 # What a failure looks like in the output of go test -json, go test, vitest, jest, node --test, TAP, tsc and linters that
 # print path:line: message.
 failure='"Action":"(fail|build-fail)"|^(--- FAIL|FAIL|panic:)|error TS[0-9]+|✖|✗|×|(^|[^0-9.])[1-9][0-9]* (failed|failing)|(^| )FAIL |^ *not ok|^[^ :{]+\.[A-Za-z]+:[0-9]+(:[0-9]+)?[: ]'
 budgeted() { # SECONDS LABEL COMMAND...
-  local seconds="$1" label="$2" log="$tmp/log" ended="$tmp/ended" status=0 started found=0
+  local label="$2" log="$tmp/log" status=0 found=0 spent=0 limit=$((SECONDS + $1)) seconds="$1"
   shift 2
-  if ! command -v timeout >/dev/null 2>&1; then say "$label: no timeout command, left to CI"; return 0; fi
-  rm -f "$ended"
-  started=$SECONDS
-  # The inner shell leaves a mark when the command ended by itself, because a command may exit 124 like timeout does.
-  # It waits for a command that the time limit stops, so that -k can kill one that ignores the first signal.
-  # shellcheck disable=SC2016 # the inner shell expands these
-  timeout -k 5 "$seconds" bash -c 'limit=0; trap "limit=1" TERM; ended="$1"; shift
-    "$@"; status=$?
-    [ "$limit" = 1 ] || : > "$ended"
-    exit "$status"' _ "$ended" "$@" >"$log" 2>&1 || status=$?
-  if [ "$status" -eq 0 ] && [ -e "$ended" ]; then say "$label: ok"; return 0; fi
-  if [ ! -e "$ended" ] && [ $((SECONDS - started)) -ge "$seconds" ]; then
-    grep -Eq "$failure" "$log" || found=$?
+  # With job control the command gets a process group of its own, so that everything it started can be stopped. The
+  # timeout programs of GNU, BSD and others differ in that, and their exit code 124 can come from the command as well.
+  set -m
+  "$@" >"$log" 2>&1 </dev/null &
+  running=$!
+  set +m
+  while kill -0 "$running" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$limit" ]; then
+      # Only what was printed before the stop counts: node --test, for one, marks the file it was stopped in as failed.
+      cp "$log" "$tmp/before" || rm -f "$tmp/before"
+      if kill -TERM -- "-$running" 2>/dev/null; then spent=1; fi
+      for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$running" 2>/dev/null || break; sleep 0.5; done
+      kill -KILL -- "-$running" 2>/dev/null || true
+      break
+    fi
+    sleep 0.1
+  done
+  wait "$running" 2>/dev/null || status=$?
+  running=''
+  if [ "$spent" = 1 ]; then
+    grep -Eq "$failure" "$tmp/before" || found=$?
     if [ "$found" -eq 1 ]; then
       say "$label: ${seconds}s budget spent without a failure, the rest is left to CI"
       return 0
     fi
+  elif [ "$status" -eq 0 ]; then
+    say "$label: ok"
+    return 0
   fi
   if grep -q '^{"' "$log" && command -v jq >/dev/null 2>&1; then
     jq -Rrj 'fromjson? // {Output: (. + "\n")} | .Output // empty' "$log" >&2
