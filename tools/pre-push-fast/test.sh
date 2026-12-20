@@ -195,6 +195,7 @@ expect kill-what-ignores-the-limit 0 'budget spent without a failure' "$tool" --
 expect no-stubborn-process-left 1 '' pgrep -f 'sleep 43[.]7'
 expect tap-failure-then-slow 1 'tap: failed' "$tool" --budget 1 tap -- bash -c 'echo "not ok 1 - x"; sleep 9'
 expect lint-finding-then-slow 1 'lint: failed' "$tool" --budget 1 lint -- bash -c 'echo "a/a.go:3:1: unused (unused)"; sleep 9'
+# shellcheck disable=SC2016 # the started shell expands these
 expect unreadable-log 1 'gone: failed' "$tool" --budget 1 gone -- bash -c 'rm -f "$(dirname "$(ps -o args= -p $PPID | grep -o "[^ ]*/ended" | head -1)")/log"; sleep 9'
 printf '\n' >> a/a.go; expect dirty-tree-tests 0 'vet, lint and tests are left to CI' "$tool"; git checkout -q -- a/a.go
 : > forgotten.go; expect untracked-file-tests 0 'vet, lint and tests are left to CI' "$tool"; rm forgotten.go
