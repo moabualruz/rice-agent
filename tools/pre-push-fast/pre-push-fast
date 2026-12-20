@@ -105,14 +105,15 @@ budgeted() { # SECONDS LABEL COMMAND...
   wait "$running" 2>/dev/null || status=$?
   for _ in {1..50}; do kill -0 -- "-$running" 2>/dev/null || break; sleep 0.1; done
   running=''
-  if [ -n "$length" ] && [ "$status" -eq 137 ]; then
+  # Past the limit the output decides, also when the command still managed to exit 0 before it was killed.
+  if [ -n "$length" ] && { [ "$status" -eq 137 ] || [ "$status" -eq 0 ]; }; then
     if [ "$length" = 0 ]; then found=1 # head of BSD refuses to print nothing
     elif head -c "$length" "$log" > "$tmp/judged"; then grep -Eq "$failure" "$tmp/judged" || found=$?; fi
     if [ "$found" -eq 1 ]; then
       say "$label: ${seconds}s budget spent, not finished; no failure seen until then, the required CI check decides"
       return 0
     fi
-  elif [ "$status" -eq 0 ]; then
+  elif [ -z "$length" ] && [ "$status" -eq 0 ]; then
     say "$label: ok"
     return 0
   fi

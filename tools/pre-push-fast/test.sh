@@ -200,6 +200,24 @@ expect leader-ends-with-a-child-running 1 'leader: failed' "$tool" --budget 5 le
 expect leader-child-is-gone 1 '' pgrep -f '^sleep 45[.]7'
 expect leader-passes-with-a-child-running 0 'leader: ok' "$tool" --budget 5 leader -- bash -c 'sleep 46.7 & exit 0'
 expect passed-leader-child-is-gone 1 '' pgrep -f '^sleep 46[.]7'
+# The command ends by itself just after the limit: a slow wc leaves it the time, and it waits for the mark of that wc.
+cat > "$tmp/bin/wc" <<S
+#!/usr/bin/env bash
+PATH="\${PATH#$tmp/bin:}" command wc "\$@"; status=\$?
+: > "$tmp/counted"
+sleep 0.5
+exit "\$status"
+S
+chmod +x "$tmp/bin/wc"
+after_the_limit() { # first output, exit status
+  rm -f "$tmp/counted"
+  # shellcheck disable=SC2016 # the started shell expands these
+  "$tool" --budget 1 late -- bash -c 'echo "$1"; while [ ! -e "$2" ]; do sleep 0.05; done; exit "$3"' _ "$1" "$tmp/counted" "$2"
+}
+expect failure-then-exit-0-after-the-limit 1 'late: failed' after_the_limit 'not ok 1 - early' 0
+expect exit-0-after-the-limit 0 'late: 1s budget spent, not finished' after_the_limit 'ok 1 - early' 0
+expect exit-3-after-the-limit 1 'late: failed' after_the_limit 'ok 1 - early' 3
+rm "$tmp/bin/wc"
 expect lint-finding-then-slow 1 'lint: failed' "$tool" --budget 1 lint -- bash -c 'echo "a/a.go:3:1: unused (unused)"; sleep 9'
 printf '#!/usr/bin/env bash\necho "grep: planted" >&2\nexit 2\n' > "$tmp/bin/grep"; chmod +x "$tmp/bin/grep"
 expect unreadable-log 1 'gone: failed' "$tool" --budget 1 gone -- bash -c 'echo text; sleep 9'; rm "$tmp/bin/grep"
