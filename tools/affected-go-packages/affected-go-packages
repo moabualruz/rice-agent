@@ -3,10 +3,11 @@
 #
 # Canonical home: rice-agent tools/affected-go-packages. Repositories vendor this file unchanged.
 #
-# A package is affected when it or anything it imports changed, in any declared build; when its tests import
-# something affected; or when the map says it reads a changed path or runs an affected package. Everything else that
-# cannot be placed gives "all": an unknown file, a module change, a deleted file that is not Go code (something may have
-# embedded it), a checkout with other changes, or any error.
+# Only two kinds of change are narrowed: Go files that were added or modified in a known package, and paths that the map
+# names. A package is affected when it or anything it imports changed, in any declared build; when its tests import
+# something affected; or when the map says it reads a changed path or runs an affected package. Everything else gives
+# "all": a deletion or rename, any other file, also one below the directory of a package, a file that a package embeds, a module change, a checkout with other
+# changes, or any error.
 set -euo pipefail
 export LC_ALL=C
 # A caller's flags, such as -tags, must not change the graph; the map declares the builds. Unset or empty,
@@ -38,7 +39,8 @@ written relative to the root, such as "./internal/api":
     "runs":   [{"package": "./internal/accept", "packages": ["./cmd/server"]}],
     "always": ["./internal/ciguard"]
   }
-"all" wins over the rest. "ignore" holds only for existing paths that belong to no package and that no package reads.
+The map cannot narrow a deletion, a module change, an embedded file
+or a file that is not Go code below the directory of a package other than the root.
 
 Exit codes: 0 answer printed, 2 usage error, 3 git, go or jq is not installed.
 
@@ -129,8 +131,10 @@ jq -cn --arg root "$root" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/c
       | ($byDir | [.[]] | set) as $known
       | def named: . as $name | (if . == "." or . == "./" then "." else ltrimstr("./") | rtrimstr("/") end) as $rel
           | $byDir[$rel] // error("the map names " + $name + ", which is not a package");
-      (reduce $rows[] as $r ({}; reduce (($r.EmbedFiles // []) + ($r.TestEmbedFiles // []) + ($r.XTestEmbedFiles // []))[] as $f (.;
-          ((if $r.rel == "." then "" else $r.rel + "/" end) + $f) as $p | .[$p] = ((.[$p] // []) + [$r.owner] | unique)))) as $embeds
+        # The root package does not count: every file would be in its tree.
+        def in_package_tree: split("/") as $parts | any(range(1; $parts | length); $byDir[$parts[:.] | join("/")]);
+      ([$rows[] | .rel as $d | ((.EmbedFiles // []) + (.TestEmbedFiles // []) + (.XTestEmbedFiles // []))[]
+          | if $d == "." then . else $d + "/" + . end] | set) as $embedded
       | [($m.reads // [])[] | {owner: (.package | named), paths}] as $reads
       | [($m.runs // [])[] | {owner: (.package | named), packages: [.packages[] | named]}] as $runs
       | [($m.always // [])[] | named] as $always
@@ -139,25 +143,15 @@ jq -cn --arg root "$root" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/c
           | [$reads[] | select(.paths as $re | $p | hits($re)) | .owner] as $readers
           | (if $p | hits($m.all // []) then {stop: "the map sends \($p) to every package"}
              elif $p | test("(^|/)(go\\.mod|go\\.sum|go\\.work|go\\.work\\.sum)$|(^|/)vendor/") then {stop: "module change in \($p)"}
-             elif $s == "D" and (($p | endswith(".go") | not) or any($embeds | keys[]; endswith(".go"))) then
-               {stop: "\($p) was removed and may have been embedded"}
-             else
-               # A file can have several owners: the package of its directory and every package that embeds it.
-               ($embeds[$p] // []) as $embedders
-               | (if $p | test("(^|/)testdata/") then
-                    (if $p | startswith("testdata/") then "." else $p | sub("/testdata/.*$"; "") end) as $d
-                    | {code: [$byDir[$d] // empty]}
-                  elif $p | endswith(".go") then
-                    ($p | dir) as $d
-                    | if $byDir[$d] == null and $s == "D" then {stop: "package of \($p) was removed"}
-                      elif $p | endswith("_test.go") then {tests: [$byDir[$d] // empty]}
-                      else {code: [$byDir[$d] // empty]} end
-                  else {} end) as $own
-               | if $own.stop then $own else {code: (($own.code // []) + $embedders), tests: ($own.tests // [])} end
-             end) as $place
+             elif $s != "A" and $s != "M" then {stop: "\($p) was removed, renamed or changed its type"}
+             elif $embedded[$p] then {stop: "\($p) is embedded"}
+             elif ($p | endswith(".go")) and $byDir[$p | dir] then
+               [$byDir[$p | dir]] as $own | if $p | endswith("_test.go") then {tests: $own} else {code: $own} end
+             elif $p | in_package_tree then {stop: "\($p) is another file in the tree of a package"}
+             else {} end) as $place
           | if $place.stop then $place
-            elif $place.code == [] and $place.tests == [] and $readers == [] and ($p | hits($m.ignore // []) | not) then {stop: "\($p) belongs to no known package"}
-            else {code: ($place.code + $readers), tests: $place.tests} end] as $placed
+            elif $place == {} and $readers == [] and ($p | hits($m.ignore // []) | not) then {stop: "\($p) is not Go code of a known package"}
+            else {code: (($place.code // []) + $readers), tests: ($place.tests // [])} end] as $placed
       | ([$placed[] | .stop // empty] | first) as $stop
       | if $stop then stop($stop) else
           (reduce ($rows[] | select(.test | not)) as $r ({}; .[$r.owner] += ($r.Deps // []))) as $imports

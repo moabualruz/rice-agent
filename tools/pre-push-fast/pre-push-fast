@@ -13,19 +13,18 @@ export GOFLAGS=-p=4
 
 usage() {
   cat <<'EOF'
-Usage: pre-push-fast [--hook [--remote NAME]] [--base REF]
+Usage: pre-push-fast [--hook] [--base REF]
        pre-push-fast --tree
        pre-push-fast --budget SECONDS LABEL -- COMMAND [ARG...]
 
-Check the commits between BASE and HEAD: secrets in every commit, dashes added by the whole change, shell syntax,
-gofmt, go vet, golangci-lint when configured, and the tests of the changed Go packages. Run it inside the repository.
+Check the change from BASE to HEAD: dashes, shell syntax, gofmt, go vet, golangci-lint when configured, and the tests of
+the changed Go packages. Before that, look for secrets in the whole history of HEAD. Run it inside the repository.
 
 Modes and options:
-  --hook        read the pushed refs from standard input as Git gives them to a pre-push hook. Every commit that the
-                remote does not have yet is scanned for secrets, merge resolutions included. Format and syntax are
-                read from the pushed commit; vet, lint and tests need it checked out without other changes
-  --remote NAME the remote of the push, the first argument of the hook. Its tracking refs tell which commits it has;
-                without it, or for a remote that was never fetched, a new ref is scanned with its whole history
+  --hook        read the pushed refs from standard input as Git gives them to a pre-push hook, and check each of them.
+                Secrets are looked for in every commit after the tip that the remote reports, or in the whole history
+                when that tip is not in this repository. Merge commits are included. Format and syntax are read from
+                the pushed commit; vet, lint and tests need it checked out without other changes
   --base REF    branch the work will merge into (default origin/main)
   --tree        check the format and shell syntax of every tracked file, for the required CI check
   --budget      run COMMAND for at most SECONDS; fail when it fails or when its output shows a failure by then
@@ -43,14 +42,14 @@ scripts/go-test-ldflags.sh, when that file exists, is passed to go test as -ldfl
 Exit codes: 0 no finding, 1 finding, missing secret scanner or failure to determine the changes, 2 usage error, 3 git is not installed.
 
 Example (.githooks/pre-push):
-  exec bash scripts/pre-push-fast.sh --hook --remote "$1"
+  exec bash scripts/pre-push-fast.sh --hook
 EOF
 }
 say() { printf 'pre-push: %s\n' "$*"; }
 die() { printf 'pre-push: %s\n' "$*" >&2; exit 1; }
 usage_error() { echo "pre-push: $1" >&2; echo "Run 'pre-push-fast --help' for usage." >&2; exit 2; }
 
-mode=range hook=0 remote="" base_ref=origin/main
+mode=range hook=0 base_ref=origin/main
 case "${1:-}" in
   --budget)
     [ "$#" -ge 5 ] && [[ "$2" =~ ^[1-9][0-9]*$ ]] && [ "$4" = -- ] || usage_error '--budget needs SECONDS LABEL -- COMMAND'
@@ -62,7 +61,6 @@ case "${1:-}" in
         -h | --help) usage; exit 0 ;;
         --hook) hook=1 ;;
         --tree) mode=tree ;;
-        --remote) [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error '--remote needs a value'; remote="$2"; shift ;;
         --base) [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error '--base needs a value'; base_ref="$2"; shift ;;
         *) usage_error "unknown argument: $1" ;;
       esac
@@ -159,7 +157,8 @@ fi
 head="$(git rev-parse --verify HEAD)" || die 'no HEAD commit'
 commits=() old_tips=()
 if [ "$hook" = 1 ]; then
-  while read -r local_ref local_oid _ remote_oid; do
+  local_ref=''
+  while read -r local_ref local_oid _ remote_oid || [ -n "$local_ref" ]; do
     [ -n "$local_ref" ] || continue
     [[ "$local_oid" =~ ^0+$ ]] && continue # the push deletes this ref
     commits+=("$(git rev-parse --verify --quiet "$local_oid^{commit}")") || die "$local_ref is not a commit"
@@ -169,24 +168,19 @@ if [ "$hook" = 1 ]; then
 else
   commits=("$head") old_tips=('')
 fi
-known=''
-if [ -n "$remote" ]; then
-  known="$(git for-each-ref --format='%(objectname)' "refs/remotes/$remote/")" || die 'cannot list the remote-tracking refs'
-fi
-
 dash_check=()
 if [ -f scripts/check-no-dashes.sh ]; then dash_check=(bash scripts/check-no-dashes.sh)
 elif command -v check-no-dashes >/dev/null 2>&1; then dash_check=(check-no-dashes)
 else say 'check-no-dashes is not installed, the dash check is left to CI'; fi
 command -v gitleaks >/dev/null 2>&1 || die 'gitleaks is not installed; nothing is pushed without a secret scan'
 
-# Secrets are looked for in every commit: one that a later commit removed is still pushed.
-scan_secrets() { # REVISION...
-  local count opts log="$tmp/scan" status=0
-  count="$(git rev-list --count "$@" --)" || die 'cannot list the pushed commits'
-  [ "$count" -gt 0 ] || return 0
+# Every commit counts: a secret that a later one removed is still pushed. Only the tip that the remote reported tells
+# what it already has; a remote-tracking ref may be stale or wrong.
+scan_secrets() { # COMMIT TIP_OF_THE_REMOTE
+  local range="$1" opts log="$tmp/scan" status=0
+  if [[ ! "$2" =~ ^0*$ ]] && git cat-file -e "$2^{commit}" 2>/dev/null; then range="$2..$1"; fi
   # A merge can add lines that are in none of its parents, and a plain log -p shows no merge at all.
-  opts="--diff-merges=first-parent --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ $*"
+  opts="--diff-merges=first-parent --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ $range"
   gitleaks git --no-banner --no-color --redact --log-opts="$opts" . > "$log" 2>&1 || status=$?
   cat "$log" >&2
   [ "$status" -eq 0 ] || die 'gitleaks found a secret or failed'
@@ -210,15 +204,8 @@ take_files() { # BASE COMMIT
 checked_out=0 head_base=''
 for ((i = 0; i < ${#commits[@]}; i++)); do
   commit="${commits[$i]}" old_tip="${old_tips[$i]}"
+  scan_secrets "$commit" "$old_tip"
   base="$(git merge-base "$commit" "$base_ref")" || die "no merge base of $commit with $base_ref; run git fetch"
-  if [ "$hook" = 0 ]; then
-    scan_secrets "$base..$commit"
-  else
-    exclude=()
-    if [[ ! "$old_tip" =~ ^0*$ ]] && git cat-file -e "$old_tip^{commit}" 2>/dev/null; then exclude+=("^$old_tip"); fi
-    while IFS= read -r oid; do [ -z "$oid" ] || exclude+=("^$oid"); done <<< "$known"
-    scan_secrets "$commit" ${exclude[@]+"${exclude[@]}"}
-  fi
   if [ "${#dash_check[@]}" -gt 0 ]; then "${dash_check[@]}" "$base..$commit" || die 'dash check failed'; fi
   take_files "$base" "$commit"
   classify "$tmp/present" "$tmp/tree"

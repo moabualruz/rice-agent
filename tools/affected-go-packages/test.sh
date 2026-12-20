@@ -34,10 +34,9 @@ put reader/a.go 'package reader\n'
 put runner/a.go 'package runner\n'
 put alone/a.go 'package alone\n'
 put docs/a.md 'x'
-put docs/forge.md 'x'
-put docs/embed.go 'package docs\n\nimport "embed"\n\n//go:embed f*.md\nvar All embed.FS\n'
-put docs/forge2.md 'x'
-put doc.go 'package m\n\nimport _ "embed"\n\n//go:embed core/core.go\nvar Core string\n'
+put guide/forge.md 'x'
+put guide/embed.go 'package guide\n\nimport "embed"\n\n//go:embed f*.md\nvar All embed.FS\n'
+put guide/forge2.md 'x'
 put scripts/gate.sh 'x'
 git init -q -b main . && git add -A && git commit -qm base
 base="$(git rev-parse HEAD)"
@@ -52,6 +51,7 @@ fails=0
 check() { # name want got
   if [ "$2" = "$3" ]; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n  want %s\n  got  %s\n' "$1" "$2" "$3"; fails=$((fails + 1)); fi
 }
+all() { case "$2" in "all: "*"$3"*) printf 'ok   %s\n' "$1" ;; *) printf 'FAIL %s\n  want all: ...%s\n  got  %s\n' "$1" "$3" "$2"; fails=$((fails + 1)) ;; esac; }
 start() { git checkout -q --detach "$base"; }
 commit() { git add -A; git commit -qm change; }
 short() { jq -r 'if .all then "all: " + .reason else .packages | map(ltrimstr("example.test/m/")) | join(" ") end'; }
@@ -65,33 +65,37 @@ edit() { # append to the given files, then select
 }
 core_users='core extest intest mid runner tagged top winonly'
 check leaf 'alone' "$(edit alone/a.go)"
-check source-that-is-embedded-elsewhere "example.test/m $core_users" "$(edit core/core.go)"
+check reverse-imports "$core_users" "$(edit core/core.go)"
+check modified-and-added 'alone fresh' "$(start; printf '\n' >> alone/a.go; put fresh/a.go 'package fresh\n'; commit; pick)"
 all_removed() { start; git rm -q "$1"; git commit -qm gone; pick; }
 check middle 'intest mid runner top' "$(edit mid/mid.go)"
 check test-importers-not-propagated no "$(case " $(edit core/core.go) " in *" useintest "*) echo yes ;; *) echo no ;; esac)"
 check test-file-only 'core' "$(edit core/core_test.go)"
-check testdata "$core_users" "$(edit core/testdata/in/a.txt)"
-check embedded 'assets' "$(edit assets/web/x.html)"
+all testdata "$(edit core/testdata/in/a.txt)" 'in the tree of a package'
+all embedded "$(edit assets/web/x.html)" 'is embedded'
+all embedded-go-file "$(start; put doc.go 'package m\n\nimport _ "embed"\n\n//go:embed core/core.go\nvar Core string\n'; commit; b="$(git rev-parse HEAD)"; printf '\n' >> core/core.go; commit; "$tool" --map "$map" "$b" | short)" 'is embedded'
+# The root package embeds core/input.*; its last Go match goes away while another match and core/core.go stay.
+all deleted-last-embedded-go-file "$(start; put core/input.txt 'x'; put core/input.go 'package core\n'; put doc.go 'package m\n\nimport "embed"\n\n//go:embed core/input.*\nvar In embed.FS\n'; commit; b="$(git rev-parse HEAD)"; git rm -q core/input.go; git commit -qm gone; "$tool" --map "$map" "$b" | short)" 'was removed'
 check runs 'runner top' "$(edit top/top.go)"
 check reads 'reader' "$(edit docs/matrix.md)"
 check reads-unknown-tree 'reader' "$(edit schemas/a.json)"
 check ignored '' "$(edit docs/a.md)"
 check several 'alone reader' "$(edit alone/a.go docs/a.md docs/matrix.md)"
 check new-package 'fresh' "$(start; put fresh/a.go 'package fresh\n'; commit; pick)"
-check deleted-go-file-when-go-is-embedded 'all: core/extra.go was removed and may have been embedded' "$(start; put core/extra.go 'package core\n'; commit; b="$(git rev-parse HEAD)"; git rm -q core/extra.go; git commit -qm gone; "$tool" --map "$map" "$b" | short)"
-check deleted-go-file "$core_users" "$(start; git rm -q doc.go; put core/extra.go 'package core\n'; commit; b="$(git rev-parse HEAD)"; git rm -q core/extra.go; git commit -qm gone; "$tool" --map "$map" "$b" | short)"
+all deleted-go-file "$(start; put core/extra.go 'package core\n'; commit; b="$(git rev-parse HEAD)"; git rm -q core/extra.go; git commit -qm gone; "$tool" --map "$map" "$b" | short)" 'was removed'
+all type-change "$(start; rm alone/a.go; ln -s ../mid/mid.go alone/a.go; commit; pick)" 'changed its type'
 start; printf '\n' >> core/core.go; commit; printf '{"builds":[{"goos":"linux"}]}' > "$tmp/linux.json"
 check windows-needs-its-build no "$(case " $("$tool" --map "$tmp/linux.json" "$base" | short) " in *" winonly "*) echo yes ;; *) echo no ;; esac)"
 
-all() { case "$2" in "all: "*"$3"*) printf 'ok   %s\n' "$1" ;; *) printf 'FAIL %s\n  want all: ...%s\n  got  %s\n' "$1" "$3" "$2"; fails=$((fails + 1)) ;; esac; }
-all deleted-embedded-file "$(all_removed docs/forge.md)" 'may have been embedded'
-all deleted-ignored-file "$(all_removed docs/a.md)" 'may have been embedded'
-all deleted-testdata "$(all_removed core/testdata/in/a.txt)" 'may have been embedded'
+all ignored-path-in-a-package-tree "$(start; printf 'x' > guide/other.md; commit; jq '.ignore += ["guide/.*"]' "$map" > "$tmp/guide.json"; "$tool" --map "$tmp/guide.json" "$base" | short)" 'in the tree of a package'
+all deleted-embedded-file "$(all_removed guide/forge.md)" 'was removed'
+all deleted-ignored-file "$(all_removed docs/a.md)" 'was removed'
+all deleted-testdata "$(all_removed core/testdata/in/a.txt)" 'was removed'
 all dirty-checkout "$(start; printf '\n' >> alone/a.go; commit; printf '\n' >> core/core.go; pick; git checkout -q -- core/core.go)" 'not in the head commit'
 all untracked-file "$(start; printf '\n' >> alone/a.go; commit; put alone/b.go 'package alone\n'; pick; rm alone/b.go)" 'not in the head commit'
-all unknown-file "$(edit new-tool/main)" 'belongs to no known package'
-all unembedded-file-beside-code "$(edit core/rules.yaml)" 'belongs to no known package'
-all unknown-beats-known "$(edit alone/a.go new-tool/main)" 'belongs to no known package'
+all unknown-file "$(edit new-tool/main)" 'is not Go code of a known package'
+all unembedded-file-beside-code "$(edit core/rules.yaml)" 'in the tree of a package'
+all unknown-beats-known "$(edit alone/a.go new-tool/main)" 'is not Go code of a known package'
 all map-all "$(edit scripts/gate.sh)" 'the map sends'
 all go-mod "$(edit go.mod)" 'module change'
 all go-sum "$(edit go.sum)" 'module change'

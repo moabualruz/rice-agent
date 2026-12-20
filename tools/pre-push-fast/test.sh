@@ -87,6 +87,7 @@ hook() { local refs="$1"; shift; printf '%b' "$refs" | "$tool" --hook "$@"; }
 start; change leak.txt 'PLANTED-SECRET\n'; leaked="$(git rev-parse HEAD)"; start; change ok.txt 'fine\n'; clean="$(git rev-parse HEAD)"
 expect hook-other-ref-secret 1 'gitleaks found a secret' hook "refs/heads/x $leaked refs/heads/x $zero\n"
 expect hook-second-ref-secret 1 'gitleaks found a secret' hook "refs/heads/y $clean refs/heads/y $zero\nrefs/heads/x $leaked refs/heads/x $zero\n"
+expect hook-no-final-newline 1 'gitleaks found a secret' hook "refs/heads/x $leaked refs/heads/x $zero"
 expect hook-clean 0 'fast checks passed' hook "refs/heads/y $clean refs/heads/y $zero\n"
 expect hook-delete 0 'no commit is pushed' hook "(delete) $zero refs/heads/x $leaked\n"
 start
@@ -106,17 +107,25 @@ merge() { # number of side branches
 merge 1; expect merge-only-secret 1 'gitleaks found a secret' "$tool"
 merge 2; expect octopus-merge-secret 1 'gitleaks found a secret' "$tool"
 
-# What a push sends depends on the destination, not on origin/main.
+# Only the tip that the remote reports tells what it has: no remote-tracking ref may hide a commit.
 start; change leak.txt 'PLANTED-SECRET\n'; git rm -q leak.txt; git commit -qm gone; published="$(git rev-parse HEAD)"
 old="$(git rev-parse origin/main)"
+git update-ref refs/remotes/origin/old "$published"
+expect hook-stale-tracking-ref 1 'gitleaks found a secret' hook "refs/heads/x $published refs/heads/x $zero\n"
+git update-ref -d refs/remotes/origin/old
 git update-ref refs/remotes/origin/main "$published"
-expect hook-older-destination 1 'gitleaks found a secret' hook "refs/heads/main $published refs/heads/main $old\n" --remote mirror
-expect hook-unfetched-remote 1 'gitleaks found a secret' hook "refs/heads/main $published refs/heads/main $zero\n" --remote mirror
+expect hook-tracking-main-is-ahead 1 'gitleaks found a secret' hook "refs/heads/main $published refs/heads/main $old\n"
 expect hook-unavailable-tip 1 'gitleaks found a secret' hook "refs/heads/main $published refs/heads/main 1111111111111111111111111111111111111111\n"
 change ok.txt 'fine\n'; next="$(git rev-parse HEAD)"
-expect hook-remote-has-it 0 'fast checks passed' hook "refs/heads/x $next refs/heads/x $zero\n" --remote origin
-expect hook-tip-has-it 0 'fast checks passed' hook "refs/heads/x $next refs/heads/x $published\n" --remote mirror
+expect hook-new-branch-scans-history 1 'gitleaks found a secret' hook "refs/heads/x $next refs/heads/x $zero\n"
+expect hook-tip-has-it 0 'fast checks passed' hook "refs/heads/x $next refs/heads/x $published\n"
 git update-ref refs/remotes/origin/main "$old"
+# The scanner runs for every pushed ref, also when nothing seems to be new.
+printf '#!/usr/bin/env bash\necho started >> "%s"\nexit 1\n' "$tmp/started" > "$tmp/bin/gitleaks"; chmod +x "$tmp/bin/gitleaks"
+expect hook-scanner-always-starts 1 'found a secret or failed' hook "refs/heads/x $next refs/heads/x $next\n"
+expect scanner-did-start 0 started cat "$tmp/started"
+rm "$tmp/bin/gitleaks"
+expect hook-nothing-new 0 'no leaks found' hook "refs/heads/x $next refs/heads/x $next\n"
 expect hook-not-a-commit 1 'is not a commit' hook "refs/tags/t $(git rev-parse 'HEAD^{tree}') refs/tags/t $zero\n"
 
 # Format and syntax are those of the pushed commit, whatever the files on disk say.
@@ -147,9 +156,8 @@ S
   chmod +x "$tmp/bin/git"
 }
 broken --name-only; expect diff-error 1 'cannot determine the changed files' "$tool"
-broken rev-list; expect rev-list-error 1 'cannot list the pushed commits' "$tool"
+broken merge-base; expect merge-base-error 1 'no merge base' "$tool"
 broken log; expect scanner-hides-git-error 1 'the secret scan did not finish' "$tool"
-broken for-each-ref; expect tracking-refs-error 1 'cannot list the remote-tracking refs' "$tool" --remote origin
 broken checkout-index; expect pushed-files-error 1 'cannot read the pushed files' "$tool"
 broken status; expect status-error 1 'git status failed' "$tool"
 broken ls-files; expect tree-list-error 1 'ls-files failed' "$tool" --tree
