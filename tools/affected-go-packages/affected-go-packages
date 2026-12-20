@@ -12,10 +12,6 @@
 # What the map has to name is not left to memory: --record logs the files that each test opens, and --check-reads fails
 # when a change of such a file would not run the package that opened it.
 set -euo pipefail
-export LC_ALL=C
-# A caller's flags, such as -tags, must not change the graph; the map declares the builds. Unset or empty,
-# go would still use those of `go env -w`.
-export GOFLAGS=-buildvcs=auto
 
 usage() {
   cat <<'EOF'
@@ -82,6 +78,12 @@ if [ "${1:-}" = --record ]; then
   for arg in "$@"; do case "$arg" in -test.testlogfile=*) ;; *) args+=("$arg") ;; esac; done
   exec "$binary" "-test.testlogfile=$log" ${args[@]+"${args[@]}"}
 fi
+
+# Only from here on: a recorded test keeps the environment of its caller.
+export LC_ALL=C
+# A caller's flags, such as -tags, must not change the graph; the map declares the builds. Unset or empty,
+# go would still use those of `go env -w`.
+export GOFLAGS=-buildvcs=auto
 
 root="" head=HEAD map="" base="" logs="" packages=()
 while [ "$#" -gt 0 ]; do
