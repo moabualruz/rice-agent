@@ -36,6 +36,10 @@ Environment:
   PRE_PUSH_SKIP_TESTS    extended regular expression of packages whose tests are left to CI, such as those that start
                          servers an ended budget would leave running
 
+A check that runs out of its budget is stopped with everything it started. A failure that it printed before the limit
+stops the push. Anything printed later is not judged: the check is reported as not finished, never as passed, and the
+required CI check decides.
+
 When scripts/check-no-dashes.sh or check-no-dashes exists it is used for the dash check. The output of
 scripts/go-test-ldflags.sh, when that file exists, is passed to go test as -ldflags.
 
@@ -79,7 +83,7 @@ trap 'exit 1' INT TERM HUP
 # print path:line: message.
 failure='"Action":"(fail|build-fail)"|^(--- FAIL|FAIL|panic:)|error TS[0-9]+|✖|✗|×|(^|[^0-9.])[1-9][0-9]* (failed|failing)|(^| )FAIL |^ *not ok|^[^ :{]+\.[A-Za-z]+:[0-9]+(:[0-9]+)?[: ]'
 budgeted() { # SECONDS LABEL COMMAND...
-  local label="$2" log="$tmp/log" status=0 found=0 spent=0 limit=$((SECONDS + $1)) seconds="$1"
+  local label="$2" log="$tmp/log" status=0 found=0 length='' limit=$((SECONDS + $1)) seconds="$1" _
   shift 2
   # With job control the command gets a process group of its own, so that everything it started can be stopped. The
   # timeout programs of GNU, BSD and others differ in that, and their exit code 124 can come from the command as well.
@@ -89,21 +93,23 @@ budgeted() { # SECONDS LABEL COMMAND...
   set +m
   while kill -0 "$running" 2>/dev/null; do
     if [ "$SECONDS" -ge "$limit" ]; then
-      # Only what was printed before the stop counts: node --test, for one, marks the file it was stopped in as failed.
-      cp "$log" "$tmp/before" || rm -f "$tmp/before"
-      if kill -TERM -- "-$running" 2>/dev/null; then spent=1; fi
-      for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$running" 2>/dev/null || break; sleep 0.5; done
-      kill -KILL -- "-$running" 2>/dev/null || true
+      # First of all the length: what is printed from here on does not count. node --test, for one, reports the file
+      # that the stop interrupts as failed.
+      length="$(wc -c < "$log" | tr -d ' ')" || length=unknown
       break
     fi
     sleep 0.1
   done
+  # Also after a command that ended by itself: it may have left something running.
+  kill -KILL -- "-$running" 2>/dev/null || true
   wait "$running" 2>/dev/null || status=$?
+  for _ in {1..50}; do kill -0 -- "-$running" 2>/dev/null || break; sleep 0.1; done
   running=''
-  if [ "$spent" = 1 ]; then
-    grep -Eq "$failure" "$tmp/before" || found=$?
+  if [ -n "$length" ] && [ "$status" -eq 137 ]; then
+    if [ "$length" = 0 ]; then found=1 # head of BSD refuses to print nothing
+    elif head -c "$length" "$log" > "$tmp/judged"; then grep -Eq "$failure" "$tmp/judged" || found=$?; fi
     if [ "$found" -eq 1 ]; then
-      say "$label: ${seconds}s budget spent without a failure, the rest is left to CI"
+      say "$label: ${seconds}s budget spent, not finished; no failure seen until then, the required CI check decides"
       return 0
     fi
   elif [ "$status" -eq 0 ]; then

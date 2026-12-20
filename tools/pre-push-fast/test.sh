@@ -68,13 +68,13 @@ expect module-in-directory 0 'belongs to the module' "$tool"
 # A failure that happened before the budget ended must fail the push: go test holds it back without -json.
 export PRE_PUSH_TEST_SECONDS=12
 one failure-then-slow-test 1 'failed' a/a_test.go "$(tests 't.Fatal("x")' 'time.Sleep(time.Minute)')"
-one slow-without-failure 0 'budget spent without a failure' a/a_test.go "$(tests 'time.Sleep(0)' 'time.Sleep(time.Minute)')"
+one slow-without-failure 0 'not finished; no failure seen until then, the required CI check decides' a/a_test.go "$(tests 'time.Sleep(0)' 'time.Sleep(time.Minute)')"
 unset PRE_PUSH_TEST_SECONDS
 export PRE_PUSH_SKIP_TESTS='/a$'
 one skipped-package 0 'are left to CI' a/a_test.go "$(tests 't.Fatal("x")' 'time.Sleep(0)')"
 unset PRE_PUSH_SKIP_TESTS
 expect budget-failure-seen 1 'failed' "$tool" --budget 2 js -- bash -c 'echo "Tests  1 failed"; sleep 30'
-expect budget-no-failure 0 'budget spent' "$tool" --budget 2 js -- bash -c 'echo "Tests  0 failed"; sleep 30'
+expect budget-no-failure 0 'not finished' "$tool" --budget 2 js -- bash -c 'echo "Tests  0 failed"; sleep 30'
 expect budget-exit-code 1 'failed' "$tool" --budget 9 js -- bash -c 'exit 3'
 
 # Secrets: a commit that a later one reverts is pushed all the same.
@@ -188,17 +188,21 @@ expect caller-goflags 0 'tests of 1 changed packages: ok' env GOFLAGS=-run=Nothi
 printf 'GOFLAGS=-run=Nothing=bad\n' > "$tmp/goenv"
 expect go-env-goflags 0 'tests of 1 changed packages: ok' env GOENV="$tmp/goenv" "$tool"
 expect child-exits-124 1 'self: failed' "$tool" --budget 30 self -- bash -c 'exit 124'
-expect budget-really-spent 0 'budget spent without a failure' "$tool" --budget 1 slow -- sleep 41.7
+expect budget-really-spent 0 'not finished; no failure seen until then, the required CI check decides' "$tool" --budget 1 slow -- sleep 41.7
 for ((i = 0; i < 20; i++)); do pgrep -f 'sleep 41[.]7' >/dev/null || break; sleep 0.1; done
 expect no-process-left 1 '' pgrep -f 'sleep 41[.]7'
-expect kill-what-ignores-the-limit 0 'budget spent without a failure' "$tool" --budget 1 stubborn -- bash -c 'trap "" TERM; sleep 43.7 & wait; sleep 43.7'
+expect kill-what-ignores-the-limit 0 'not finished; no failure seen until then, the required CI check decides' "$tool" --budget 1 stubborn -- bash -c 'trap "" TERM; sleep 43.7 & wait; sleep 43.7'
 expect no-stubborn-process-left 1 '' pgrep -f 'sleep 43[.]7'
 expect tap-failure-then-slow 1 'tap: failed' "$tool" --budget 1 tap -- bash -c 'echo "not ok 1 - x"; sleep 9'
-expect failure-mark-of-the-stop 0 'budget spent without a failure' "$tool" --budget 1 node -- bash -c 'trap "echo \"✖ a.test.js\"; exit 1" TERM; sleep 9 & wait'
+expect failure-mark-of-the-stop 0 'not finished; no failure seen until then, the required CI check decides' "$tool" --budget 1 node -- bash -c 'trap "echo \"✖ a.test.js\"; exit 1" TERM; sleep 9 & wait'
 expect failure-then-stop 1 'node: failed' "$tool" --budget 1 node -- bash -c 'trap "exit 1" TERM; echo "✖ a.test.js"; sleep 9 & wait'
+expect leader-ends-with-a-child-running 1 'leader: failed' "$tool" --budget 5 leader -- bash -c 'sleep 45.7 & exit 124'
+expect leader-child-is-gone 1 '' pgrep -f '^sleep 45[.]7'
+expect leader-passes-with-a-child-running 0 'leader: ok' "$tool" --budget 5 leader -- bash -c 'sleep 46.7 & exit 0'
+expect passed-leader-child-is-gone 1 '' pgrep -f '^sleep 46[.]7'
 expect lint-finding-then-slow 1 'lint: failed' "$tool" --budget 1 lint -- bash -c 'echo "a/a.go:3:1: unused (unused)"; sleep 9'
 printf '#!/usr/bin/env bash\necho "grep: planted" >&2\nexit 2\n' > "$tmp/bin/grep"; chmod +x "$tmp/bin/grep"
-expect unreadable-log 1 'gone: failed' "$tool" --budget 1 gone -- sleep 9; rm "$tmp/bin/grep"
+expect unreadable-log 1 'gone: failed' "$tool" --budget 1 gone -- bash -c 'echo text; sleep 9'; rm "$tmp/bin/grep"
 expect command-not-found 1 'absent: failed' "$tool" --budget 5 absent -- no-such-command-here
 "$tool" --budget 60 stopped -- sleep 44.7 & hook_pid=$!; sleep 1; kill -TERM "$hook_pid"; wait "$hook_pid" 2>/dev/null || true
 expect interrupted-hook-leaves-nothing 1 '' pgrep -f '^sleep 44[.]7'
