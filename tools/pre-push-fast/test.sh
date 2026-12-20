@@ -115,6 +115,18 @@ PATH="\${PATH#$tmp/bin:}" exec go "\$@"
 S
 chmod +x "$tmp/bin/go"; expect go-list-error 1 'go list failed' "$tool"; rm "$tmp/bin/go"
 
+cat > "$tmp/bin/gitleaks" <<'S'
+#!/usr/bin/env bash
+kill -KILL $$
+S
+start; change ok.txt 'fine\n'; expect unfinished-scan 1 'found a secret or failed' "$tool"
+mkdir "$tmp/few"
+for name in bash git awk grep mktemp rm cat dirname sort; do ln -s "$(command -v "$name")" "$tmp/few/$name"; done
+expect missing-scanner 1 'nothing is pushed without a secret scan' env PATH="$tmp/few" "$tool"
+printf '#!/usr/bin/env bash\n' > "$tmp/bin/gitleaks"
+start; change a/a_test.go "$(tests 'time.Sleep(0)' 'time.Sleep(0)')"
+expect caller-goflags 0 'tests of 1 changed packages: ok' env GOFLAGS=-run=Nothing=bad "$tool"
+
 start; expect tree-clean 0 'Go files formatted' "$tool" --tree
 change .githooks/pre-push '#!/bin/sh\nif true; then\n'; expect tree-hook-syntax 1 'shell syntax' "$tool" --tree
 start; change b/c.go 'package b\nfunc  C() {}\n'; expect tree-format 1 'gofmt needed' "$tool" --tree

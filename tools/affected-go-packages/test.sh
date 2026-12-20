@@ -107,6 +107,7 @@ broken() { # command, first argument that fails
 }
 broken git --name-status; all git-diff-error "$(PATH="$tmp/bin:$PATH" edit alone/a.go)" 'git diff failed'; rm "$tmp/bin/git"
 broken go list; all go-list-error "$(PATH="$tmp/bin:$PATH" edit alone/a.go)" 'go list failed'; rm "$tmp/bin/go"
+check caller-goflags alone "$(GOFLAGS=-tags=gate edit alone/a.go)"
 got=0; "$tool" --nope > /dev/null 2>&1 || got=$?; check usage-error 2 "$got"
 got=0; "$tool" > /dev/null 2>&1 || got=$?; check missing-base 2 "$got"
 check help 'Usage: affected-go-packages' "$("$tool" --help | head -1 | cut -c1-27)"

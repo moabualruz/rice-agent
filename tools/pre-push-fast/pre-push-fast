@@ -4,9 +4,12 @@
 # Canonical home: rice-agent tools/pre-push-fast. Repositories vendor this file unchanged.
 #
 # A finding always stops the push, also when it appears before a time budget ends. Any error while finding out what
-# changed stops the push too. Only a missing optional tool or a spent budget without a finding is left to CI, and
+# changed stops the push too, and so does a missing or failing secret scanner: the scan has no time budget, because a
+# pushed secret cannot be taken back. Only another missing tool or a spent budget without a finding is left to CI, and
 # that is printed.
 set -euo pipefail
+# A caller's flags must not change what is built or tested.
+unset GOFLAGS
 
 usage() {
   cat <<'EOF'
@@ -34,7 +37,7 @@ Environment:
 When scripts/check-no-dashes.sh or check-no-dashes exists it is used for the dash check. The output of
 scripts/go-test-ldflags.sh, when that file exists, is passed to go test as -ldflags.
 
-Exit codes: 0 no finding, 1 finding or failure to determine the changes, 2 usage error, 3 git is not installed.
+Exit codes: 0 no finding, 1 finding, missing secret scanner or failure to determine the changes, 2 usage error, 3 git is not installed.
 
 Example (.githooks/pre-push):
   exec bash scripts/pre-push-fast.sh --hook
@@ -152,14 +155,14 @@ dash_check=()
 if [ -f scripts/check-no-dashes.sh ]; then dash_check=(bash scripts/check-no-dashes.sh)
 elif command -v check-no-dashes >/dev/null 2>&1; then dash_check=(check-no-dashes)
 else say 'check-no-dashes is not installed, the dash check is left to CI'; fi
-command -v gitleaks >/dev/null 2>&1 || say 'gitleaks is not installed, the secret scan is left to CI'
+command -v gitleaks >/dev/null 2>&1 || die 'gitleaks is not installed; nothing is pushed without a secret scan'
 
 checked_out=0 head_base=''
 for commit in "${commits[@]}"; do
   base="$(git merge-base "$commit" "$base_ref")" || die "no merge base of $commit with $base_ref; run git fetch"
   count="$(git rev-list --count "$base..$commit")" || die "cannot list the commits of $commit"
   # Secrets are looked for in every commit: one that a later commit removed is still pushed.
-  if [ "$count" -gt 0 ] && command -v gitleaks >/dev/null 2>&1; then
+  if [ "$count" -gt 0 ]; then
     gitleaks git --no-banner --redact --log-opts="$base..$commit" . || die 'gitleaks found a secret or failed'
   fi
   if [ "${#dash_check[@]}" -gt 0 ]; then "${dash_check[@]}" "$base..$commit" || die 'dash check failed'; fi

@@ -8,6 +8,8 @@
 # cannot be placed gives "all": an unknown file, a module change, a removed package, or any error.
 set -euo pipefail
 export LC_ALL=C
+# A caller's flags, such as -tags, must not change the graph; the map declares the builds.
+unset GOFLAGS
 
 usage() {
   cat <<'EOF'
