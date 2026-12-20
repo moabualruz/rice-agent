@@ -112,11 +112,11 @@ git config remote.up/stream.url "$tmp/none"
 for base in origin/release/1.0 refs/remotes/origin/release/1.0; do
   expect "base-$base" 1 "no direct push to release/1.0" hook "HEAD $clean refs/heads/release/1.0 $released\n" --base "$base"
 done
-for base in origin/HEAD origin remotes/origin/main up/stream/main; do
+for base in origin/HEAD remotes/origin/main up/stream/main; do
   expect "base-$base" 1 "no direct push to main" hook "HEAD $clean refs/heads/main $released\n" --base "$base"
 done
 # A local branch is no base: it can be ahead of what was merged.
-for base in main refs/heads/main "$released"; do
+for base in main refs/heads/main origin "$released"; do
   expect "base-local-$base" 1 "is not a fetched branch of a remote" hook "refs/tags/v1 $clean refs/tags/v1 $zero\n" --base "$base"
 done
 git config --unset remote.up/stream.url
@@ -129,6 +129,11 @@ expect same-name-tag 1 "its commit is not on origin/main" hook "refs/tags/v1 $cl
 git update-ref -d refs/remotes/origin/main
 expect same-name-not-fetched-push 1 "is not a fetched branch of a remote" hook "HEAD $clean refs/heads/main $released\n"
 expect same-name-not-fetched-delete 1 "is not a fetched branch of a remote" hook "(delete) $zero refs/heads/main $released\n"
+# Nor does a fetched branch whose name only begins like it.
+git update-ref refs/remotes/origin/main/HEAD "$clean"
+expect longer-name-delete 1 "is not a fetched branch of a remote" hook "(delete) $zero refs/heads/main $released\n"
+expect longer-name-tag 1 "is not a fetched branch of a remote" hook "refs/tags/v1 $clean refs/tags/v1 $zero\n"
+git update-ref -d refs/remotes/origin/main/HEAD
 expect same-name-not-fetched-tag 1 "is not a fetched branch of a remote" hook "refs/tags/v1 $clean refs/tags/v1 $zero\n"
 git update-ref refs/remotes/origin/main "$released"
 git update-ref -d refs/heads/origin/main; git update-ref -d refs/tags/origin/main

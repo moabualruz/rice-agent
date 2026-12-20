@@ -229,7 +229,6 @@ if [ "$hook" = 1 ]; then
   # Only what was fetched tells what is on it: a local branch can be ahead, and a local branch or tag can have the name
   # origin/main.
   fetched="${base_ref#refs/}" fetched="refs/remotes/${fetched#remotes/}"
-  git show-ref --verify --quiet "$fetched" || fetched="$fetched/HEAD" # the name of a remote stands for its default branch
   fetched="$(git symbolic-ref --quiet "$fetched" || printf '%s' "$fetched")"
   case "$fetched" in refs/remotes/*) ;; *) die "--base $base_ref is not a branch of a remote" ;; esac
   git show-ref --verify --quiet "$fetched" || die "$base_ref is not a fetched branch of a remote; run git fetch"
