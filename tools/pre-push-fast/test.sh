@@ -4,7 +4,7 @@ set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tool="$here/pre-push-fast"
 for name in $(git rev-parse --local-env-vars); do unset "$name"; done
-unset PRE_PUSH_SKIP_TESTS PRE_PUSH_TEST_SECONDS PRE_PUSH_LINT_SECONDS
+unset PRE_PUSH_SKIP_TESTS PRE_PUSH_TEST_SECONDS PRE_PUSH_LINT_SECONDS PRE_PUSH_FULL_GATE_PASSED
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t GOWORK=off GOFLAGS='' GIT_CONFIG_GLOBAL=/dev/null
@@ -94,6 +94,54 @@ expect hook-delete 0 'no commit is pushed' hook "(delete) $zero refs/heads/x $le
 start
 expect hook-not-checked-out 0 'not checked out' hook "refs/heads/y $clean refs/heads/y $zero\n"
 
+# Nothing passes by the required check: main takes only a commit that its caller vouches for, a tag only one of main.
+passed() { local commit="$1"; shift; PRE_PUSH_FULL_GATE_PASSED="$commit" hook "$@"; }
+released="$(git rev-parse origin/main)"
+git checkout -q --detach "$clean"
+git tag -f -a -m annotated beside "$clean" >/dev/null; git tag -f -a -m annotated on "$released" >/dev/null
+expect push-branch 0 "fast checks passed" hook "refs/heads/y $clean refs/heads/y $zero\n"
+expect push-branch-named-like-main 0 "fast checks passed" hook "refs/heads/y $clean refs/heads/fix/main $zero\n"
+expect push-main 1 "no direct push to main: open a pull request" hook "refs/heads/main $clean refs/heads/main $released\n"
+expect push-other-name-to-main 1 "no direct push to main" hook "HEAD $clean refs/heads/main $released\n"
+expect push-main-after-a-branch 1 "no direct push to main" hook "refs/heads/y $clean refs/heads/y $zero\nHEAD $clean refs/heads/main $released\n"
+expect push-main-with-full-base 1 "no direct push to main" hook "HEAD $clean refs/heads/main $released\n" --base refs/remotes/origin/main
+# However the base is written, its branch is the protected one.
+git update-ref refs/remotes/origin/release/1.0 "$released"; git update-ref refs/remotes/up/stream/main "$released"
+git update-ref refs/heads/release/1.0 "$released"; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git config remote.up/stream.url "$tmp/none"
+for base in refs/heads/release/1.0 origin/release/1.0 refs/remotes/origin/release/1.0; do
+  expect "base-$base" 1 "no direct push to release/1.0" hook "HEAD $clean refs/heads/release/1.0 $released\n" --base "$base"
+done
+for base in main refs/heads/main origin/HEAD origin remotes/origin/main up/stream/main; do
+  expect "base-$base" 1 "no direct push to main" hook "HEAD $clean refs/heads/main $released\n" --base "$base"
+done
+expect base-is-no-branch 1 "does not name a branch" hook "HEAD $clean refs/heads/x $zero\n" --base "$released"
+git config --unset remote.up/stream.url
+git update-ref -d refs/remotes/origin/release/1.0; git update-ref -d refs/remotes/up/stream/main
+git update-ref -d refs/heads/release/1.0; git symbolic-ref -d refs/remotes/origin/HEAD
+expect push-typed-with-spaces 1 "no direct push to main" hook "HEAD^{/a HEAD b} $clean refs/heads/main $released\n"
+expect push-main-gate-passed 0 "the caller states that $clean passed the full gate" passed "$clean" "HEAD $clean refs/heads/main $released\n"
+expect push-main-other-commit-passed 1 "no direct push to main" passed "$released" "HEAD $clean refs/heads/main $released\n"
+expect push-main-passed-is-no-switch 1 "no direct push to main" passed 1 "HEAD $clean refs/heads/main $released\n"
+expect push-main-passed-still-scans 1 "gitleaks found a secret" passed "$leaked" "HEAD $leaked refs/heads/main $released\n"
+expect push-tag-on-main 0 "no leaks found" hook "refs/tags/v1 $released refs/tags/v1 $zero\n"
+expect push-annotated-tag-on-main 0 "no leaks found" hook "refs/tags/on $(git rev-parse on) refs/tags/on $zero\n"
+expect push-tag-beside-main 1 "tag v1 is refused: its commit is not on origin/main" hook "refs/tags/v1 $clean refs/tags/v1 $zero\n"
+expect push-annotated-tag-beside-main 1 "tag beside is refused" hook "refs/tags/beside $(git rev-parse beside) refs/tags/beside $zero\n"
+expect push-tag-beside-main-gate-passed 1 "tag v1 is refused" passed "$clean" "refs/tags/v1 $clean refs/tags/v1 $zero\n"
+expect push-tag-without-base 1 "no origin/none here; run git fetch" hook "refs/tags/v1 $released refs/tags/v1 $zero\n" --base origin/none
+expect delete-tag 0 "no commit is pushed" hook "(delete) $zero refs/tags/v1 $released\n"
+expect delete-main 1 "this push would delete main" hook "(delete) $zero refs/heads/main $released\n"
+expect delete-main-gate-passed 1 "this push would delete main" passed "$released" "(delete) $zero refs/heads/main $released\n"
+# And with a real push: the remote keeps what it had.
+git init -q --bare "$tmp/remote.git"; git push -q "$tmp/remote.git" "$released:refs/heads/main"
+mkdir "$tmp/hooks"; printf "#!/usr/bin/env bash\nexec \"%s\" --hook\n" "$tool" > "$tmp/hooks/pre-push"; chmod +x "$tmp/hooks/pre-push"
+expect real-push-main 1 "no direct push to main" git -c core.hooksPath="$tmp/hooks" push "$tmp/remote.git" "$clean:refs/heads/main"
+expect real-push-main-changed-nothing 0 "$released" git --git-dir="$tmp/remote.git" rev-parse refs/heads/main
+expect real-push-branch 0 "fast checks passed" git -c core.hooksPath="$tmp/hooks" push "$tmp/remote.git" "$clean:refs/heads/y"
+git tag -d beside on >/dev/null
+start
+
 # A merge can add a line that is in none of its parents.
 merge() { # number of side branches
   local n sides=()
@@ -115,8 +163,8 @@ git update-ref refs/remotes/origin/old "$published"
 expect hook-stale-tracking-ref 1 'gitleaks found a secret' hook "refs/heads/x $published refs/heads/x $zero\n"
 git update-ref -d refs/remotes/origin/old
 git update-ref refs/remotes/origin/main "$published"
-expect hook-tracking-main-is-ahead 1 'gitleaks found a secret' hook "refs/heads/main $published refs/heads/main $old\n"
-expect hook-unavailable-tip 1 'gitleaks found a secret' hook "refs/heads/main $published refs/heads/main 1111111111111111111111111111111111111111\n"
+expect hook-tracking-main-is-ahead 1 'gitleaks found a secret' hook "refs/heads/x $published refs/heads/x $old\n"
+expect hook-unavailable-tip 1 'gitleaks found a secret' hook "refs/heads/x $published refs/heads/x 1111111111111111111111111111111111111111\n"
 change ok.txt 'fine\n'; next="$(git rev-parse HEAD)"
 expect hook-new-branch-scans-history 1 'gitleaks found a secret' hook "refs/heads/x $next refs/heads/x $zero\n"
 expect hook-tip-has-it 0 'fast checks passed' hook "refs/heads/x $next refs/heads/x $published\n"
