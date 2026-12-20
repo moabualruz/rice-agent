@@ -87,7 +87,8 @@ dirty="$(git status --porcelain --untracked-files=normal)" || all "git status fa
 printf '{}' > "$tmp/map"
 if [ -n "$map" ]; then jq -e . "$map" > "$tmp/map" 2>/dev/null || all "the map cannot be read"; fi
 jq -e 'def strings_only: type == "array" and all(.[]; type == "string");
-  (keys - ["all","always","builds","ignore","reads","runs"]) == []
+  type == "object" and all(.[]; type == "array") and all((.builds, .reads, .runs) // [] | .[]; type == "object")
+  and (keys - ["all","always","builds","ignore","reads","runs"]) == []
   and all((.all, .ignore, .always) // []; strings_only)
   and all((.reads // [])[]; keys == ["package","paths"] and (.paths | strings_only))
   and all((.runs // [])[]; keys == ["package","packages"] and (.packages | strings_only))
@@ -105,7 +106,7 @@ while IFS='|' read -r goos goarch cgo tags; do
     if [ -n "$goos" ]; then export GOOS="$goos"; fi
     if [ -n "$goarch" ]; then export GOARCH="$goarch"; fi
     if [ -n "$cgo" ]; then export CGO_ENABLED="$cgo"; fi
-    go list -e -test -tags "$tags" -json=ImportPath,Name,Dir,ForTest,Deps,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Error,DepsErrors,Standard ./...
+    go list -e -test -tags "$tags" -json=ImportPath,Name,Dir,ForTest,Module,Deps,EmbedFiles,TestEmbedFiles,XTestEmbedFiles,Error,DepsErrors,Standard ./...
   ) >> "$tmp/list" 2> "$tmp/list.err" || all "go list failed"
 done <<< "$builds"
 
@@ -124,6 +125,8 @@ jq -cn --arg root "$root" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/c
   | [$rows[] | select((.Error.Err // "") != "" and (.Error.Err | test("build constraints exclude all Go files") | not))] as $broken
   | [$rows[] | select((.DepsErrors // []) | length > 0)] as $brokenDeps
   | if ($rows | length) == 0 then stop("go list found no packages")
+    # go list calls the test program of foo "foo.test"; a real package of that name cannot be told apart from it.
+    elif any($rows[]; (.rel | endswith(".test")) or ((.Module.Path // "") | endswith(".test"))) then stop("a package or module is named like a test program")
     elif ($broken | length) > 0 then stop("go list cannot load " + $broken[0].ImportPath)
     elif ($brokenDeps | length) > 0 then stop("go list cannot load an import of " + $brokenDeps[0].ImportPath)
     else
