@@ -30,8 +30,11 @@ An error in the selection itself also prints "all" and exits 0, so a caller cann
 
 The other two forms keep the map complete. --record is for "go test -exec" and logs the files of the repository that a
 test opens, stats or lists, into the existing directory LOGS (absolute path). --check-reads fails when a change of such
-a file would not select the package that opened it, or when a listed package with tests left no complete log. Not seen:
-files that a program started by a test reads, and files read without package os.
+a file would not select the package that opened it, or when a listed package with tests left no complete log. Links are
+followed; the link and its target both count. Not in the log of Go are:
+  - reads before the tests start, in init, in TestMain or for a package variable. A package whose init or TestMain
+    itself calls a reading function of os or filepath has to be in "always"; other ones with init or TestMain are listed;
+  - files that a program started by a test reads, and files read without package os.
 
 Options:
   --root DIR      repository (default: the one that holds the current directory)
@@ -137,6 +140,7 @@ jq -e 'def strings_only: type == "array" and all(.[]; type == "string");
 
 printf '[]' > "$tmp/changes"
 printf '[]' > "$tmp/opened"
+printf '[]' > "$tmp/early.json"
 if [ -z "$logs" ]; then
   git -c core.quotePath=false diff --name-status --no-renames --no-ext-diff -z "$base_commit" "$head_commit" -- > "$tmp/diff" || all "git diff failed"
   jq -Rs 'split("\u0000") | .[:-1] | [range(0; length; 2) as $i | {status: .[$i], path: .[$i + 1]}]' < "$tmp/diff" > "$tmp/changes" || all "the diff cannot be read"
@@ -146,7 +150,7 @@ if [ -z "$logs" ]; then
   [ -z "$embeds" ] || all "an embed pattern changed in ${embeds%%$'\n'*}"
 else
   # Every package with tests has to have a complete log, so that a test without a recording cannot pass as covered.
-  go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' "${packages[@]}" > "$tmp/tested" 2>/dev/null || all "go list failed"
+  go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{"\t"}}{{.ImportPath}}{{end}}' "${packages[@]}" > "$tmp/tested" 2>/dev/null || all "go list failed"
   : > "$tmp/opens"
   : > "$tmp/logged"
   for dir in "$logs"/*.dir; do
@@ -156,53 +160,82 @@ else
     case "$physical/" in "$root"/*) ;; *) all "$physical is outside the repository" ;; esac
     [ "$(head -n 1 "$log" 2>/dev/null)" = '# test log' ] || all "the log of $physical is not complete"
     printf '%s\n' "$physical" >> "$tmp/logged"
-    awk -v logical="$logical" -v physical="$physical" -v root="$root" '
-      function clean(path,   part, out, n, i, depth) {
-        n = split(path, part, "/")
-        depth = 0
-        for (i = 1; i <= n; i++) {
-          if (part[i] == "" || part[i] == ".") continue
-          if (part[i] == "..") { if (depth > 0) depth--; continue }
-          out[++depth] = part[i]
-        }
-        path = ""
-        for (i = 1; i <= depth; i++) path = path "/" out[i]
-        return path == "" ? "/" : path
-      }
-      function below(path, top) {
-        if (path == top) return "."
-        return index(path, top "/") == 1 ? substr(path, length(top) + 2) : ""
-      }
-      BEGIN {
-        own = below(physical, root)
-        # The same root as the test saw it, for example below a symlink.
-        seen = own == "." ? logical : substr(logical, 1, length(logical) - length(own) - 1)
-        cwd = logical
-      }
+    by="${physical#"$root"}"
+    by="${by#/}"
+    awk -v by="${by:-.}" -v cwd="$logical" '
       { verb = $1; path = substr($0, length(verb) + 2) }
       verb == "chdir" { cwd = path }
-      verb == "open" || verb == "stat" {
-        path = clean(substr(path, 1, 1) == "/" ? path : cwd "/" path)
-        file = below(path, root)
-        if (file == "") file = below(path, seen)
-        if (file != "") print own "\t" verb "\t" file
-      }' "$log" >> "$tmp/opens" || all "the log of $physical cannot be read"
+      verb == "open" || verb == "stat" { print (substr(path, 1, 1) == "/" ? path : cwd "/" path) "\t" verb "\t" by }' "$log" >> "$tmp/opens" ||
+      all "the log of $physical cannot be read"
   done
-  while IFS= read -r dir; do
+  : > "$tmp/early"
+  while IFS=$'\t' read -r dir package; do
     [ -n "$dir" ] || continue
     dir="$(cd "$dir" && pwd -P)" || all "cannot enter a tested package"
     grep -qxF -- "$dir" "$tmp/logged" || all "no log of $dir, whose tests were not recorded"
+    # What runs before the tests is not in the log of Go.
+    early="$(awk '/^func (init\(\)|TestMain\()/ { inside = 1; found = 1 }
+      inside && /(os|ioutil)\.(Open|OpenFile|ReadFile|ReadDir|Stat|Lstat|DirFS|OpenRoot)\(|filepath\.(Walk|WalkDir|Glob)\(/ { reads = 1 }
+      /^}/ { inside = 0 }
+      END { print reads ? "reads" : found ? "found" : "" }' "$dir"/*.go)" || all "the code of $package cannot be read"
+    [ -z "$early" ] || printf '%s\t%s\n' "$package" "$early" >> "$tmp/early"
   done < "$tmp/tested"
-  sort -u "$tmp/opens" > "$tmp/opens.sorted" || all "the logs cannot be sorted"
+  LC_ALL=C sort -u "$tmp/opens" > "$tmp/opens.sorted" || all "the logs cannot be sorted"
+
+  # Follow every path like the system does, link by link, so that a change of a link and of its target both count.
+  resolve() { # PATH: set resolved and links, the latter with a newline after each
+    local rest="$1" part target count=0
+    while [ -n "$rest" ]; do
+      part="${rest%%/*}"
+      case "$rest" in */*) rest="${rest#*/}" ;; *) rest='' ;; esac
+      case "$part" in '' | .) continue ;; ..) resolved="${resolved%/*}"; continue ;; esac
+      resolved="$resolved/$part"
+      [ -L "$resolved" ] || continue
+      count=$((count + 1))
+      [ "$count" -le 40 ] || all "too many links in $1"
+      links="$links$resolved"$'\n'
+      target="$(readlink "$resolved")" || all "the link $resolved cannot be read"
+      case "$target" in /*) resolved='' ;; *) resolved="${resolved%/*}" ;; esac
+      rest="$target/$rest"
+    done
+  }
+  last='' last_dir='' dir_resolved='' dir_links=''
+  while IFS=$'\t' read -r path verb by; do
+    if [ "$path" != "$last" ]; then
+      last="$path"
+      dir="${path%/*}"
+      if [ "$dir" != "$last_dir" ]; then
+        resolved='' links=''
+        resolve "$dir"
+        last_dir="$dir" dir_resolved="$resolved" dir_links="$links"
+      fi
+      resolved="$dir_resolved" links="$dir_links"
+      resolve "${path##*/}"
+    fi
+    case "$resolved" in "$root") printf '%s\t%s\t.\n' "$by" "$verb" ;; "$root"/*) printf '%s\t%s\t%s\n' "$by" "$verb" "${resolved#"$root"/}" ;; esac
+    while IFS= read -r link; do
+      case "$link" in "$root"/*) printf '%s\tlink\t%s\n' "$by" "${link#"$root"/}" ;; esac
+    done <<< "${links%$'\n'}"
+  done < "$tmp/opens.sorted" > "$tmp/reads"
   git ls-files -z > "$tmp/files" || all "git ls-files failed"
-  # Only tracked files can change. An opened directory is a listing, which depends on every file directly in it.
-  jq -Rs --rawfile files "$tmp/files" '
+  # Ignored files are not in a commit. check-ignore exits 1 when it finds none.
+  cut -f3- "$tmp/reads" | sort -u | tr '\n' '\0' | git check-ignore -z --stdin > "$tmp/ignored" || [ "$?" -eq 1 ] || all "git check-ignore failed"
+  # An opened directory is a listing, which depends on every file directly in it. A path that does not exist counts: the
+  # test looked for it, and a change may add it.
+  jq -Rs --rawfile files "$tmp/files" --rawfile ignored "$tmp/ignored" '
     ($files | split("\u0000") | .[:-1]) as $files
+    | (reduce ($ignored | split("\u0000")[]) as $f ({}; .[$f] = true)) as $ignored
     | (reduce $files[] as $f ({}; .[$f] = true)) as $tracked
     | (reduce $files[] as $f ({}; .[$f | if contains("/") then sub("/[^/]*$"; "") else "." end] += [$f])) as $listing
+    | (reduce ($files[] | split("/") | range(1; length) as $n | .[:$n] | join("/")) as $d ({".": true}; .[$d] = true)) as $dirs
     | [split("\n")[] | select(. != "") | split("\t") | .[0] as $by | .[1] as $verb | (.[2:] | join("\t")) as $path
-        | (if $tracked[$path] then $path elif $verb == "open" then ($listing[$path] // [])[] else empty end) as $file
-        | {by: $by, path: $file}] | unique' < "$tmp/opens.sorted" > "$tmp/opened" || all "the logs cannot be read"
+        | select($path | test("(^|/)\\.git(/|$)") | not)
+        | (if $tracked[$path] then $path
+           elif $dirs[$path] then (if $verb == "open" then ($listing[$path] // [])[] else empty end)
+           elif $ignored[$path] then empty
+           else $path end) as $file
+        | {by: $by, path: $file}] | unique' < "$tmp/reads" > "$tmp/opened" || all "the logs cannot be read"
+  jq -Rs '[split("\n")[] | select(. != "") | split("\t") | {package: .[0], reads: (.[1] == "reads")}]' < "$tmp/early" > "$tmp/early.json" || all "the code cannot be read"
 fi
 
 builds="$(jq -r '(.builds // [{}])[] | [.goos // "", .goarch // "", .cgo // "", .tags // ""] | join("|")' "$tmp/map")"
@@ -216,7 +249,7 @@ while IFS='|' read -r goos goarch cgo tags; do
   ) >> "$tmp/list" 2> "$tmp/list.err" || all "go list failed"
 done <<< "$builds"
 
-jq -cn --arg root "$root" --arg logs "$logs" --slurpfile opened "$tmp/opened" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/changes" --slurpfile list "$tmp/list" '
+jq -cn --arg root "$root" --arg logs "$logs" --slurpfile opened "$tmp/opened" --slurpfile early "$tmp/early.json" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/changes" --slurpfile list "$tmp/list" '
   def bare: sub(" \\[.*\\]$"; "");
   def set: reduce .[] as $k ({}; .[$k] = true);
   def hits($patterns): . as $p | any($patterns[]; . as $re | $p | test("^(?:" + $re + ")$"));
@@ -284,12 +317,14 @@ jq -cn --arg root "$root" --arg logs "$logs" --slurpfile opened "$tmp/opened" --
                 | . + {place: ({path, status: "M"} | place)} | select(.place.stop | not)]
             # Few different places, many files: the graph is walked once for each place.
             | [group_by(.place)[] | (.[0].place | affected | set) as $runs | .[] | .path as $path | .by[] | select($runs[.] | not) | {package: ., path: $path}]
-            | {uncovered: (. | sort), read: ($opened | [.[].path] | unique | length), by: ($opened | [.[].by] | unique | length)}
+            | {uncovered: (. | sort), early: [$early[0][] | select(.package as $p | $always | index($p) | not)], read: ($opened | [.[].path] | unique | length), by: ($opened | [.[].by] | unique | length)}
           end
         end
     end' > "$tmp/out" 2> "$tmp/out.err" || all "selection failed: $(head -c 200 "$tmp/out.err" | tr '\n' ' ')"
 if [ -z "$logs" ]; then cat "$tmp/out"; exit 0; fi
 jq -e 'has("uncovered")' "$tmp/out" >/dev/null 2>&1 || all "$(jq -r .reason "$tmp/out")"
 jq -r '"affected-go-packages: \(.read) files of the repository are read by the tests of \(.by) packages, \(.uncovered | length) without cover",
-  (.uncovered[] | "  \(.package) reads \(.path), but a change of it would not run that package; name it in testReads")' "$tmp/out"
-jq -e '.uncovered == []' "$tmp/out" >/dev/null || exit 1
+  (.uncovered[] | "  \(.package) reads \(.path), but a change of it would not run that package; name it in testReads"),
+  (.early[] | select(.reads) | "  \(.package) reads files in init or TestMain, which no log shows; name it in always"),
+  (.early[] | select(.reads | not) | "  note: \(.package) has init or TestMain; what those read is not in the log")' "$tmp/out"
+jq -e '.uncovered == [] and all(.early[]; .reads | not)' "$tmp/out" >/dev/null || exit 1

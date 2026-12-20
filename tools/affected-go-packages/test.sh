@@ -183,8 +183,33 @@ start; reads_test mid '_, err = os.ReadFile("../core/core.go")'; commit
 covered go-file-of-an-import 0 '0 without' record . ./mid
 start; put docs/plan.md x; git add -A; reads_test reader '_, err = os.ReadFile("../docs/plan.md")'; commit
 covered named-read 0 '0 without' record . ./reader
-start; reads_test alone 'err = os.WriteFile("../docs/new.tmp", nil, 0o600); _ = os.Remove("../docs/new.tmp")'; commit
-covered untracked-file-does-not-count 0 '0 without' record . ./alone
+start; put .gitignore '*.tmp\n'; reads_test alone '_, err = os.Stat("../docs"); _, _ = os.Stat("../docs/new.tmp"); _, _ = os.Stat("../.git/HEAD")'; commit
+covered ignored-file-and-plain-directory-do-not-count 0 '0 without' record . ./alone
+start; reads_test alone '_, _ = os.Stat("../docs/later.md")'; commit
+covered missing-file-that-a-change-can-add 1 'alone reads docs/later.md' record . ./alone
+# Links: the target counts, and so does each link on the way, also for "link/..", which leaves the target, not the link.
+start; ln -s ../docs/a.md alone/alias; reads_test alone '_, err = os.ReadFile("alias")'; commit
+covered link-to-a-file 1 'alone reads docs/a.md' record . ./alone
+check target-of-that-link '' "$(b="$(git rev-parse HEAD)"; printf 'y' >> docs/a.md; commit; "$tool" --map "$map" "$b" | short)"
+start; put docs/sub/b.md x; ln -s ../docs/sub alone/dir; reads_test alone '_, err = os.ReadFile("dir/b.md")'; commit
+covered link-to-a-directory 1 'alone reads docs/sub/b.md' record . ./alone
+start; put docs/sub/b.md x; ln -s ../docs/sub alone/dir; reads_test alone '_, err = os.ReadFile("dir/../a.md")'; commit
+covered parent-of-a-linked-directory 1 'alone reads docs/a.md' record . ./alone
+start; ln -s a.md docs/second; ln -s ../docs/second alone/alias; reads_test alone '_, err = os.ReadFile("alias")'; commit
+covered link-to-a-link 1 'alone reads docs/second' record . ./alone
+start; ln -s "$tmp/repo/docs/a.md" alone/alias; reads_test alone '_, err = os.ReadFile("alias")'; commit
+covered absolute-link 1 'alone reads docs/a.md' record . ./alone
+start; ln -s loop alone/loop; reads_test alone '_, _ = os.ReadFile("loop")'; commit
+covered endless-link 1 'too many links' record . ./alone
+# Reads before the tests start are in no log.
+early_test() { put alone/main_test.go "package alone\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) {\n\t$1\n\tos.Exit(m.Run())\n}\n\nfunc TestNothing(t *testing.T) {}\n"; }
+start; early_test '_, _ = os.ReadFile("../docs/a.md")'; commit
+covered read-in-test-main 1 'alone reads files in init or TestMain' record . ./alone
+jq '.always = ["./alone"]' "$map" > "$tmp/always.json"
+with_always() { local map="$tmp/always.json"; record . ./alone; }
+covered read-in-test-main-always-run 0 '0 without' with_always
+start; early_test '_ = 1'; commit
+covered test-main-is-listed 0 'note: example.test/m/alone has init or TestMain' record . ./alone
 incomplete() { local logs; logs="$(mktemp -d "$tmp/logs.XXXXXX")"; go test -count=1 -exec "$tool --record $logs" ./alone > /dev/null && "$1" "$logs" && "$tool" --map "$map" --check-reads "$logs" ./alone ./core 2>&1; }
 covered package-without-a-log 1 'whose tests were not recorded' incomplete true
 cut_log() { local log; for log in "$1"/*; do case "$log" in *.dir) ;; *) : > "$log" ;; esac; done; }
