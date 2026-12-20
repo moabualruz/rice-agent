@@ -47,11 +47,11 @@ cat > "$map" <<'M'
  "reads": [{"package": "./reader", "paths": ["docs/matrix\\.md", "schemas/.*"]}],
  "runs": [{"package": "./runner", "packages": ["./top"]}]}
 M
-fails=0
+fails=''
 check() { # name want got
-  if [ "$2" = "$3" ]; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n  want %s\n  got  %s\n' "$1" "$2" "$3"; fails=$((fails + 1)); fi
+  if [ "$2" = "$3" ]; then printf 'ok   %s\n' "$1"; else printf 'FAIL %s\n  want %s\n  got  %s\n' "$1" "$2" "$3"; fails="$fails $1"; fi
 }
-all() { case "$2" in "all: "*"$3"*) printf 'ok   %s\n' "$1" ;; *) printf 'FAIL %s\n  want all: ...%s\n  got  %s\n' "$1" "$3" "$2"; fails=$((fails + 1)) ;; esac; }
+all() { case "$2" in "all: "*"$3"*) printf 'ok   %s\n' "$1" ;; *) printf 'FAIL %s\n  want all: ...%s\n  got  %s\n' "$1" "$3" "$2"; fails="$fails $1" ;; esac; }
 start() { git checkout -q --detach "$base"; }
 commit() { git add -A; git commit -qm change; }
 short() { jq -r 'if .all then "all: " + .reason else .packages | map(ltrimstr("example.test/m/")) | join(" ") end'; }
@@ -136,4 +136,4 @@ check caller-goflags alone "$(GOFLAGS=-tags=gate edit alone/a.go)"
 got=0; "$tool" --nope > /dev/null 2>&1 || got=$?; check usage-error 2 "$got"
 got=0; "$tool" > /dev/null 2>&1 || got=$?; check missing-base 2 "$got"
 check help 'Usage: affected-go-packages' "$("$tool" --help | head -1 | cut -c1-27)"
-[ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }
+[ -z "$fails" ] || { echo "failed:$fails"; exit 1; }

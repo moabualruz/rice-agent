@@ -26,13 +26,13 @@ git init -q -b main . && git add -A && git commit -qm base
 git update-ref refs/remotes/origin/main HEAD
 export PATH="$tmp/bin:$PATH"
 
-fails=0
+fails=''
 expect() { # name status needle command...
   local name="$1" want="$2" needle="$3" got=0 out
   shift 3
   out="$("$@" 2>&1)" || got=$?
   if [ "$got" = "$want" ] && case "$out" in *"$needle"*) true ;; *) false ;; esac; then printf 'ok   %s\n' "$name"
-  else printf 'FAIL %s: exit %s, want %s with "%s"\n%s\n' "$name" "$got" "$want" "$needle" "$out"; fails=$((fails + 1)); fi
+  else printf 'FAIL %s: exit %s, want %s with "%s"\n%s\n' "$name" "$got" "$want" "$needle" "$out"; fails="$fails $name"; fi
 }
 start() { git checkout -q --detach origin/main; }
 change() { # path content
@@ -203,4 +203,4 @@ printf '\n' >> a/a.go; expect dirty-tree-tests 0 'vet, lint and tests are left t
 start; expect tree-clean 0 'Go files formatted' "$tool" --tree
 change .githooks/pre-push '#!/bin/sh\nif true; then\n'; expect tree-hook-syntax 1 'shell syntax' "$tool" --tree
 start; change b/c.go 'package b\nfunc  C() {}\n'; expect tree-format 1 'gofmt needed' "$tool" --tree
-[ "$fails" = 0 ] || { echo "$fails failed"; exit 1; }
+[ -z "$fails" ] || { echo "failed:$fails"; exit 1; }
