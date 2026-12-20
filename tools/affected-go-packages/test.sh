@@ -45,6 +45,7 @@ cat > "$map" <<'M'
 {"builds": [{"goos": "linux"}, {"goos": "windows"}, {"goos": "linux", "tags": "gate"}],
  "all": ["scripts/gate\\.sh"], "ignore": ["docs/.*"],
  "reads": [{"package": "./reader", "paths": ["docs/matrix\\.md", "schemas/.*"]}],
+ "testReads": [{"package": "./reader", "paths": ["docs/plan\\.md"]}, {"package": "./mid", "paths": ["docs/mid\\.md", "core/testdata/named/.*", "core/core\\.go"]}],
  "runs": [{"package": "./runner", "packages": ["./top"]}]}
 M
 fails=''
@@ -69,15 +70,28 @@ check reverse-imports "$core_users" "$(edit core/core.go)"
 check modified-and-added 'alone fresh' "$(start; printf '\n' >> alone/a.go; put fresh/a.go 'package fresh\n'; commit; pick)"
 all_removed() { start; git rm -q "$1"; git commit -qm gone; pick; }
 check middle 'intest mid runner top' "$(edit mid/mid.go)"
-check test-importers-not-propagated no "$(case " $(edit core/core.go) " in *" useintest "*) echo yes ;; *) echo no ;; esac)"
+check test-importers-not-propagated no "$(case " $(edit core/core.go) " in (*" useintest "*) echo yes ;; (*) echo no ;; esac)"
 check test-file-only 'core' "$(edit core/core_test.go)"
 all testdata "$(edit core/testdata/in/a.txt)" 'in the tree of a package'
-all embedded "$(edit assets/web/x.html)" 'is embedded'
-all embedded-go-file "$(start; put doc.go 'package m\n\nimport _ "embed"\n\n//go:embed core/core.go\nvar Core string\n'; commit; b="$(git rev-parse HEAD)"; printf '\n' >> core/core.go; commit; "$tool" --map "$map" "$b" | short)" 'is embedded'
+# An embedded file is code of the package that embeds it, so what imports that package runs too.
+check embedded 'assets shop' "$(start; put shop/a.go 'package shop\n\nimport _ "example.test/m/assets"\n'; commit; b="$(git rev-parse HEAD)"; printf '\n' >> assets/web/x.html; commit; "$tool" --map "$map" "$b" | short)"
+check embedded-added 'guide' "$(start; put guide/fresh.md 'x'; commit; pick)"
+check embedded-beats-ignored 'guide' "$(start; printf '\n' >> guide/forge.md; commit; jq '.ignore += ["guide/.*"]' "$map" > "$tmp/guide.json"; "$tool" --map "$tmp/guide.json" "$base" | short)"
+check embedded-by-tests-only 'mid' "$(start; put mid/fix/a.txt 'x'; put mid/mid_test.go 'package mid\n\nimport _ "embed"\n\n//go:embed fix/a.txt\nvar a string\n'; commit; b="$(git rev-parse HEAD)"; printf '\n' >> mid/fix/a.txt; commit; "$tool" --map "$map" "$b" | short)"
+all embed-pattern-changed "$(start; perl -pi -e 's/f\*/fo*/' guide/embed.go; commit; pick)" 'an embed pattern changed in guide/embed.go'
+all embed-pattern-added "$(start; put alone/b.go 'package alone\n\nimport _ "embed"\n\nvar (\n\t//go:embed a.go\n\ta string\n)\n'; commit; pick)" 'an embed pattern changed'
+check embedding-file-changed-elsewhere 'guide' "$(edit guide/embed.go)"
+check embedded-go-file "example.test/m $core_users" "$(start; put doc.go 'package m\n\nimport _ "embed"\n\n//go:embed core/core.go\nvar Core string\n'; commit; b="$(git rev-parse HEAD)"; printf '\n' >> core/core.go; commit; "$tool" --map "$map" "$b" | short)"
 # The root package embeds core/input.*; its last Go match goes away while another match and core/core.go stay.
 all deleted-last-embedded-go-file "$(start; put core/input.txt 'x'; put core/input.go 'package core\n'; put doc.go 'package m\n\nimport "embed"\n\n//go:embed core/input.*\nvar In embed.FS\n'; commit; b="$(git rev-parse HEAD)"; git rm -q core/input.go; git commit -qm gone; "$tool" --map "$map" "$b" | short)" 'was removed'
 check runs 'runner top' "$(edit top/top.go)"
 check reads 'reader' "$(edit docs/matrix.md)"
+# testReads runs the tests of the reader only; reads counts as a change of its code.
+check test-reads 'mid' "$(edit docs/mid.md)"
+check reads-reach-importers 'intest mid runner top' "$(start; printf '\n' >> docs/mid.md; commit; "$tool" --map <(jq '.reads += [{package: "./mid", paths: ["docs/mid\\.md"]}]' "$map") "$base" | short)"
+check test-reads-keep-other-rules "$core_users" "$(edit core/core.go)"
+check named-file-in-a-package-tree 'mid' "$(edit core/testdata/named/a.txt)"
+all named-file-deleted "$(start; put core/testdata/named/a.txt 'x'; commit; b="$(git rev-parse HEAD)"; git rm -q core/testdata/named/a.txt; git commit -qm gone; "$tool" --map "$map" "$b" | short)" 'was removed'
 check reads-unknown-tree 'reader' "$(edit schemas/a.json)"
 check ignored '' "$(edit docs/a.md)"
 check several 'alone reader' "$(edit alone/a.go docs/a.md docs/matrix.md)"
@@ -85,9 +99,10 @@ check new-package 'fresh' "$(start; put fresh/a.go 'package fresh\n'; commit; pi
 all deleted-go-file "$(start; put core/extra.go 'package core\n'; commit; b="$(git rev-parse HEAD)"; git rm -q core/extra.go; git commit -qm gone; "$tool" --map "$map" "$b" | short)" 'was removed'
 all type-change "$(start; rm alone/a.go; ln -s ../mid/mid.go alone/a.go; commit; pick)" 'changed its type'
 start; printf '\n' >> core/core.go; commit; printf '{"builds":[{"goos":"linux"}]}' > "$tmp/linux.json"
-check windows-needs-its-build no "$(case " $("$tool" --map "$tmp/linux.json" "$base" | short) " in *" winonly "*) echo yes ;; *) echo no ;; esac)"
+check windows-needs-its-build no "$(case " $("$tool" --map "$tmp/linux.json" "$base" | short) " in (*" winonly "*) echo yes ;; (*) echo no ;; esac)"
 
-all ignored-path-in-a-package-tree "$(start; printf 'x' > guide/other.md; commit; jq '.ignore += ["guide/.*"]' "$map" > "$tmp/guide.json"; "$tool" --map "$tmp/guide.json" "$base" | short)" 'in the tree of a package'
+check ignored-path-in-a-package-tree '' "$(start; printf 'x' > guide/other.md; commit; jq '.ignore += ["guide/.*"]' "$map" > "$tmp/guide.json"; "$tool" --map "$tmp/guide.json" "$base" | short)"
+all ignored-c-header-in-a-package "$(start; put guide/x.h 'x'; commit; "$tool" --map "$tmp/guide.json" "$base" | short)" 'may be compiled'
 all deleted-embedded-file "$(all_removed guide/forge.md)" 'was removed'
 all deleted-ignored-file "$(all_removed docs/a.md)" 'was removed'
 all deleted-testdata "$(all_removed core/testdata/in/a.txt)" 'was removed'
@@ -118,6 +133,7 @@ all map-builds-is-an-object "$(bad '{"builds":{"goos":"linux"}}')" 'wrong type'
 all map-builds-is-null "$(bad '{"builds":null}')" 'wrong type'
 all map-builds-of-strings "$(bad '{"builds":["linux"]}')" 'wrong type'
 all map-reads-is-an-object "$(bad '{"reads":{"package":"./reader","paths":[]}}')" 'wrong type'
+all map-test-reads-is-an-object "$(bad '{"testReads":{"package":"./reader","paths":[]}}')" 'wrong type'
 all map-runs-is-an-object "$(bad '{"runs":{"package":"./runner","packages":[]}}')" 'wrong type'
 all map-is-a-list "$(bad '[]')" 'wrong type'
 all map-bad-pattern "$(bad '{"ignore":["("],"reads":[{"package":"./reader","paths":["("]}]}')" 'selection failed'
@@ -133,6 +149,52 @@ broken go list; all go-list-error "$(PATH="$tmp/bin:$PATH" edit alone/a.go)" 'go
 printf 'GOFLAGS=-nonsense\n' > "$tmp/goenv"
 check go-env-goflags alone "$(GOENV="$tmp/goenv" edit alone/a.go)"
 check caller-goflags alone "$(GOFLAGS=-tags=gate edit alone/a.go)"
+
+# The recording of real test runs against the map.
+linked="$tmp/linked"; ln -s "$tmp/repo" "$linked"
+record() { # REPO PACKAGE...: run the tests with recording, then check the reads
+  local repo="$1" logs; shift
+  logs="$(mktemp -d "$tmp/logs.XXXXXX")"
+  (cd "$repo" && go test -count=1 -exec "$tool --record $logs" "$@" > "$tmp/go.log" 2>&1) || { cat "$tmp/go.log"; return 9; }
+  "$tool" --map "$map" --check-reads "$logs" "$@" 2>&1
+}
+reads_test() { # PACKAGE STATEMENT: a test that runs the statement
+  put "$1/read_test.go" "package $1\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestRead(t *testing.T) {\n\tvar err error\n\t$2\n\tif err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n"
+}
+covered() { # NAME WANT-STATUS WANT-TEXT COMMAND...
+  local name="$1" want="$2" text="$3" got=0 out; shift 3
+  out="$("$@")" || got=$?
+  case "$got:$out" in "$want:"*"$text"*) printf 'ok   %s\n' "$name" ;; *) printf 'FAIL %s\n  want %s: ...%s\n  got  %s: %s\n' "$name" "$want" "$text" "$got" "$out"; fails="$fails $name" ;; esac
+}
+start; reads_test core '_, err = os.ReadFile("testdata/in/a.txt")'; commit
+covered own-unnamed-file-gives-all-so-it-is-covered 0 '1 files of the repository are read by the tests of 1 packages, 0 without' record . ./core
+start; put core/testdata/named/a.txt x; reads_test alone '_, err = os.ReadFile("../core/testdata/named/a.txt")'; commit
+covered named-for-another-package-only 1 'alone reads core/testdata/named/a.txt' record . ./...
+covered found-through-a-linked-root 1 'alone reads core/testdata/named/a.txt' record "$linked" ./alone
+start; reads_test alone '_, err = os.ReadFile("../docs/a.md")'; commit
+covered ignored-but-read 1 'alone reads docs/a.md' record . ./alone
+start; reads_test alone 'err = os.Chdir("../docs"); if err == nil { _, err = os.Stat("a.md") }'; commit
+covered read-after-chdir 1 'alone reads docs/a.md' record . ./alone
+start; reads_test alone '_, err = os.ReadDir("../docs")'; commit
+covered listed-directory 1 'alone reads docs/a.md' record . ./alone
+start; reads_test alone '_, err = os.ReadFile("../mid/mid.go")'; commit
+covered go-file-of-a-package-it-does-not-import 1 'alone reads mid/mid.go' record . ./alone
+start; reads_test mid '_, err = os.ReadFile("../core/core.go")'; commit
+covered go-file-of-an-import 0 '0 without' record . ./mid
+start; put docs/plan.md x; git add -A; reads_test reader '_, err = os.ReadFile("../docs/plan.md")'; commit
+covered named-read 0 '0 without' record . ./reader
+start; reads_test alone 'err = os.WriteFile("../docs/new.tmp", nil, 0o600); _ = os.Remove("../docs/new.tmp")'; commit
+covered untracked-file-does-not-count 0 '0 without' record . ./alone
+incomplete() { local logs; logs="$(mktemp -d "$tmp/logs.XXXXXX")"; go test -count=1 -exec "$tool --record $logs" ./alone > /dev/null && "$1" "$logs" && "$tool" --map "$map" --check-reads "$logs" ./alone ./core 2>&1; }
+covered package-without-a-log 1 'whose tests were not recorded' incomplete true
+cut_log() { local log; for log in "$1"/*; do case "$log" in *.dir) ;; *) : > "$log" ;; esac; done; }
+covered cut-log 1 'is not complete' incomplete cut_log
+# shellcheck disable=SC2016 # expanded by the started shell
+covered no-logs 1 'there is no log' bash -c 'mkdir -p "$1" && "$2" --check-reads "$1" ./alone 2>&1' _ "$tmp/none" "$tool"
+start; reads_test alone '_, err = os.Getwd()'; commit
+cacheable() { local logs; logs="$(mktemp -d "$tmp/logs.XXXXXX")"; go test -exec "$tool --record $logs" ./alone > /dev/null; "$tool" --map "$map" --check-reads "$logs" ./alone 2>&1; }
+covered cacheable-run-keeps-the-log 0 '0 without' cacheable
+
 got=0; "$tool" --nope > /dev/null 2>&1 || got=$?; check usage-error 2 "$got"
 got=0; "$tool" > /dev/null 2>&1 || got=$?; check missing-base 2 "$got"
 check help 'Usage: affected-go-packages' "$("$tool" --help | head -1 | cut -c1-27)"

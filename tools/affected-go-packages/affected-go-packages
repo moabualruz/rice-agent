@@ -3,11 +3,14 @@
 #
 # Canonical home: rice-agent tools/affected-go-packages. Repositories vendor this file unchanged.
 #
-# Only two kinds of change are narrowed: Go files that were added or modified in a known package, and paths that the map
-# names. A package is affected when it or anything it imports changed, in any declared build; when its tests import
-# something affected; or when the map says it reads a changed path or runs an affected package. Everything else gives
-# "all": a deletion or rename, any other file, also one below the directory of a package, a file that a package embeds, a module change, a checkout with other
-# changes, or any error.
+# Narrowed are only added or modified files of three kinds: Go files of a known package, files that a package embeds
+# (code of that package), and paths that the map names. A package is affected when it or anything it imports changed,
+# in any declared build; when its tests import something affected; or when the map says that it reads a changed path or
+# runs an affected package. Everything else gives "all": a deletion or rename, any other file, a changed embed pattern,
+# a module change, a checkout with other changes, or any error.
+#
+# What the map has to name is not left to memory: --record logs the files that each test opens, and --check-reads fails
+# when a change of such a file would not run the package that opened it.
 set -euo pipefail
 export LC_ALL=C
 # A caller's flags, such as -tags, must not change the graph; the map declares the builds. Unset or empty,
@@ -17,11 +20,18 @@ export GOFLAGS=-buildvcs=auto
 usage() {
   cat <<'EOF'
 Usage: affected-go-packages [--root DIR] [--head COMMIT] [--map FILE] BASE
+       affected-go-packages --record LOGS TEST-BINARY [ARG...]
+       affected-go-packages [--root DIR] [--map FILE] --check-reads LOGS PACKAGE...
 
 Print one JSON object for the change BASE..HEAD:
   {"all":true,"reason":"..."}            run every package
   {"all":false,"packages":["..."]}       run these import paths; an empty list means none
 An error in the selection itself also prints "all" and exits 0, so a caller cannot skip tests by accident.
+
+The other two forms keep the map complete. --record is for "go test -exec" and logs the files of the repository that a
+test opens, stats or lists, into the existing directory LOGS (absolute path). --check-reads fails when a change of such
+a file would not select the package that opened it, or when a listed package with tests left no complete log. Not seen:
+files that a program started by a test reads, and files read without package os.
 
 Options:
   --root DIR      repository (default: the one that holds the current directory)
@@ -35,22 +45,39 @@ written relative to the root, such as "./internal/api":
     "builds": [{"goos": "linux", "tags": "race"}, {"goos": "windows", "goarch": "arm64", "cgo": "0"}],
     "all":    ["scripts/go-test\\.sh"],
     "ignore": ["docs/.*", ".*\\.md"],
-    "reads":  [{"package": "./internal/parity", "paths": ["docs/matrix\\.md"]}],
+    "reads":  [{"package": "./internal/rules", "paths": ["rules/.*"]}],
+    "testReads": [{"package": "./internal/parity", "paths": ["docs/matrix\\.md"]}],
     "runs":   [{"package": "./internal/accept", "packages": ["./cmd/server"]}],
     "always": ["./internal/ciguard"]
   }
-The map cannot narrow a deletion, a module change, an embedded file
-or a file that is not Go code below the directory of a package other than the root.
+"reads" counts as a change of the package, so what imports it runs too. "testReads" runs the tests of that package only.
+A file below the directory of a package other than the root gives "all" unless one of ignore, reads and testReads names
+it. The map cannot narrow a deletion, a module change, a changed embed pattern or a C or assembly file of a package.
 
-Exit codes: 0 answer printed, 2 usage error, 3 git, go or jq is not installed.
+Exit codes: 0 answer printed or reads covered, 1 reads not covered, 2 usage error, 3 git, go or jq is not installed.
 
 Example:
   affected-go-packages --map .github/affected-go.json HEAD^1
+  logs="$(mktemp -d)" && go test -count=1 -exec "$PWD/scripts/affected-go-packages.sh --record $logs" ./... &&
+    scripts/affected-go-packages.sh --map .github/affected-go.json --check-reads "$logs" ./...
 EOF
 }
 usage_error() { echo "affected-go-packages: $1" >&2; echo "Run 'affected-go-packages --help' for usage." >&2; exit 2; }
 
-root="" head=HEAD map="" base=""
+if [ "${1:-}" = --record ]; then
+  [ "$#" -ge 3 ] || usage_error "--record needs LOGS and a test binary"
+  logs="$2" binary="$3"
+  shift 3
+  case "$logs" in /*) ;; *) usage_error "LOGS must be an absolute path" ;; esac
+  log="$(mktemp "$logs/XXXXXXXXXX")" || exit 1
+  printf '%s\n' "$PWD" "$(pwd -P)" > "$log.dir" || exit 1
+  # go passes its own log when it may cache the result; the last one would win.
+  args=()
+  for arg in "$@"; do case "$arg" in -test.testlogfile=*) ;; *) args+=("$arg") ;; esac; done
+  exec "$binary" "-test.testlogfile=$log" ${args[@]+"${args[@]}"}
+fi
+
+root="" head=HEAD map="" base="" logs="" packages=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h | --help) usage; exit 0 ;;
@@ -58,6 +85,13 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error "$1 needs a value"
       case "$1" in --root) root="$2" ;; --head) head="$2" ;; --map) map="$2" ;; esac
       shift
+      ;;
+    --check-reads)
+      [ "$#" -ge 3 ] && [ -d "$2" ] || usage_error "--check-reads needs an existing LOGS and the tested packages"
+      logs="$(cd "$2" && pwd -P)"
+      shift 2
+      packages=("$@") base=HEAD
+      break
       ;;
     -*) usage_error "unknown option: $1" ;;
     *) [ -z "$base" ] || usage_error "one BASE only: $1"; base="$1" ;;
@@ -67,7 +101,11 @@ done
 [ -n "$base" ] || usage_error "BASE is missing"
 for dep in git go jq; do command -v "$dep" >/dev/null 2>&1 || { echo "affected-go-packages: $dep is not installed" >&2; exit 3; }; done
 
-all() { jq -cn --arg reason "$1" '{all: true, reason: $reason}'; exit 0; }
+all() { # REASON
+  if [ -n "$logs" ]; then echo "affected-go-packages: cannot check the reads: $1" >&2; exit 1; fi
+  jq -cn --arg reason "$1" '{all: true, reason: $reason}'
+  exit 0
+}
 
 root="$(cd "${root:-.}" 2>/dev/null && git rev-parse --show-toplevel 2>/dev/null)" || all "not a Git checkout"
 cd "$root" || all "cannot enter the checkout"
@@ -81,23 +119,91 @@ head_commit="$(git rev-parse --verify --quiet "$head^{commit}")" || all "unknown
 [ "$head_commit" = "$(git rev-parse HEAD)" ] || all "the head commit is not checked out"
 
 # go list reads the files on disk, so they have to be those of the head commit.
-dirty="$(git status --porcelain --untracked-files=normal)" || all "git status failed"
-[ -z "$dirty" ] || all "the checkout has changes that are not in the head commit"
+if [ -z "$logs" ]; then
+  dirty="$(git status --porcelain --untracked-files=normal)" || all "git status failed"
+  [ -z "$dirty" ] || all "the checkout has changes that are not in the head commit"
+fi
 
 printf '{}' > "$tmp/map"
 if [ -n "$map" ]; then jq -e . "$map" > "$tmp/map" 2>/dev/null || all "the map cannot be read"; fi
 jq -e 'def strings_only: type == "array" and all(.[]; type == "string");
-  type == "object" and all(.[]; type == "array") and all((.builds, .reads, .runs) // [] | .[]; type == "object")
-  and (keys - ["all","always","builds","ignore","reads","runs"]) == []
+  type == "object" and all(.[]; type == "array") and all((.builds, .reads, .testReads, .runs) // [] | .[]; type == "object")
+  and (keys - ["all","always","builds","ignore","reads","runs","testReads"]) == []
   and all((.all, .ignore, .always) // []; strings_only)
-  and all((.reads // [])[]; keys == ["package","paths"] and (.paths | strings_only))
+  and all((.reads, .testReads) // [] | .[]; keys == ["package","paths"] and (.paths | strings_only))
   and all((.runs // [])[]; keys == ["package","packages"] and (.packages | strings_only))
   and all((.builds // [])[]; (keys - ["cgo","goarch","goos","tags"]) == [] and all(.[]; type == "string"))' \
   "$tmp/map" >/dev/null 2>&1 || all "the map has an unknown key or a wrong type"
 
-git -c core.quotePath=false diff --name-status --no-renames --no-ext-diff -z "$base_commit" "$head_commit" -- > "$tmp/diff" || all "git diff failed"
-jq -Rs 'split("\u0000") | .[:-1] | [range(0; length; 2) as $i | {status: .[$i], path: .[$i + 1]}]' < "$tmp/diff" > "$tmp/changes" || all "the diff cannot be read"
-[ "$(jq length "$tmp/changes")" -gt 0 ] || all "no changed files found"
+printf '[]' > "$tmp/changes"
+printf '[]' > "$tmp/opened"
+if [ -z "$logs" ]; then
+  git -c core.quotePath=false diff --name-status --no-renames --no-ext-diff -z "$base_commit" "$head_commit" -- > "$tmp/diff" || all "git diff failed"
+  jq -Rs 'split("\u0000") | .[:-1] | [range(0; length; 2) as $i | {status: .[$i], path: .[$i + 1]}]' < "$tmp/diff" > "$tmp/changes" || all "the diff cannot be read"
+  [ "$(jq length "$tmp/changes")" -gt 0 ] || all "no changed files found"
+  # go list knows only what the new patterns embed, not what an old one did.
+  embeds="$(git diff --text --no-ext-diff --name-only -G'//go:embed' "$base_commit" "$head_commit" -- '*.go')" || all "git diff failed"
+  [ -z "$embeds" ] || all "an embed pattern changed in ${embeds%%$'\n'*}"
+else
+  # Every package with tests has to have a complete log, so that a test without a recording cannot pass as covered.
+  go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.Dir}}{{end}}' "${packages[@]}" > "$tmp/tested" 2>/dev/null || all "go list failed"
+  : > "$tmp/opens"
+  : > "$tmp/logged"
+  for dir in "$logs"/*.dir; do
+    [ -f "$dir" ] || all "there is no log in $logs"
+    log="${dir%.dir}"
+    { read -r logical && read -r physical; } < "$dir" || all "$dir is not complete"
+    case "$physical/" in "$root"/*) ;; *) all "$physical is outside the repository" ;; esac
+    [ "$(head -n 1 "$log" 2>/dev/null)" = '# test log' ] || all "the log of $physical is not complete"
+    printf '%s\n' "$physical" >> "$tmp/logged"
+    awk -v logical="$logical" -v physical="$physical" -v root="$root" '
+      function clean(path,   part, out, n, i, depth) {
+        n = split(path, part, "/")
+        depth = 0
+        for (i = 1; i <= n; i++) {
+          if (part[i] == "" || part[i] == ".") continue
+          if (part[i] == "..") { if (depth > 0) depth--; continue }
+          out[++depth] = part[i]
+        }
+        path = ""
+        for (i = 1; i <= depth; i++) path = path "/" out[i]
+        return path == "" ? "/" : path
+      }
+      function below(path, top) {
+        if (path == top) return "."
+        return index(path, top "/") == 1 ? substr(path, length(top) + 2) : ""
+      }
+      BEGIN {
+        own = below(physical, root)
+        # The same root as the test saw it, for example below a symlink.
+        seen = own == "." ? logical : substr(logical, 1, length(logical) - length(own) - 1)
+        cwd = logical
+      }
+      { verb = $1; path = substr($0, length(verb) + 2) }
+      verb == "chdir" { cwd = path }
+      verb == "open" || verb == "stat" {
+        path = clean(substr(path, 1, 1) == "/" ? path : cwd "/" path)
+        file = below(path, root)
+        if (file == "") file = below(path, seen)
+        if (file != "") print own "\t" verb "\t" file
+      }' "$log" >> "$tmp/opens" || all "the log of $physical cannot be read"
+  done
+  while IFS= read -r dir; do
+    [ -n "$dir" ] || continue
+    dir="$(cd "$dir" && pwd -P)" || all "cannot enter a tested package"
+    grep -qxF -- "$dir" "$tmp/logged" || all "no log of $dir, whose tests were not recorded"
+  done < "$tmp/tested"
+  sort -u "$tmp/opens" > "$tmp/opens.sorted" || all "the logs cannot be sorted"
+  git ls-files -z > "$tmp/files" || all "git ls-files failed"
+  # Only tracked files can change. An opened directory is a listing, which depends on every file directly in it.
+  jq -Rs --rawfile files "$tmp/files" '
+    ($files | split("\u0000") | .[:-1]) as $files
+    | (reduce $files[] as $f ({}; .[$f] = true)) as $tracked
+    | (reduce $files[] as $f ({}; .[$f | if contains("/") then sub("/[^/]*$"; "") else "." end] += [$f])) as $listing
+    | [split("\n")[] | select(. != "") | split("\t") | .[0] as $by | .[1] as $verb | (.[2:] | join("\t")) as $path
+        | (if $tracked[$path] then $path elif $verb == "open" then ($listing[$path] // [])[] else empty end) as $file
+        | {by: $by, path: $file}] | unique' < "$tmp/opens.sorted" > "$tmp/opened" || all "the logs cannot be read"
+fi
 
 builds="$(jq -r '(.builds // [{}])[] | [.goos // "", .goarch // "", .cgo // "", .tags // ""] | join("|")' "$tmp/map")"
 : > "$tmp/list"
@@ -110,7 +216,7 @@ while IFS='|' read -r goos goarch cgo tags; do
   ) >> "$tmp/list" 2> "$tmp/list.err" || all "go list failed"
 done <<< "$builds"
 
-jq -cn --arg root "$root" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/changes" --slurpfile list "$tmp/list" '
+jq -cn --arg root "$root" --arg logs "$logs" --slurpfile opened "$tmp/opened" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/changes" --slurpfile list "$tmp/list" '
   def bare: sub(" \\[.*\\]$"; "");
   def set: reduce .[] as $k ({}; .[$k] = true);
   def hits($patterns): . as $p | any($patterns[]; . as $re | $p | test("^(?:" + $re + ")$"));
@@ -136,25 +242,31 @@ jq -cn --arg root "$root" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/c
           | $byDir[$rel] // error("the map names " + $name + ", which is not a package");
         # The root package does not count: every file would be in its tree.
         def in_package_tree: split("/") as $parts | any(range(1; $parts | length); $byDir[$parts[:.] | join("/")]);
-      ([$rows[] | .rel as $d | ((.EmbedFiles // []) + (.TestEmbedFiles // []) + (.XTestEmbedFiles // []))[]
-          | if $d == "." then . else $d + "/" + . end] | set) as $embedded
+      # Every embedded file with the packages that embed it, in their code or only in their tests.
+      (reduce ($rows[] | .rel as $d
+            | ({owner, test, file: (.EmbedFiles // [])[]}, {owner, test: true, file: ((.TestEmbedFiles // []) + (.XTestEmbedFiles // []))[]})
+          | .file |= (if $d == "." then . else $d + "/" + . end)) as $e
+          ({}; .[$e.file][if $e.test then "tests" else "code" end] += [$e.owner])) as $embedded
       | [($m.reads // [])[] | {owner: (.package | named), paths}] as $reads
+      | [($m.testReads // [])[] | {owner: (.package | named), paths}] as $testReads
       | [($m.runs // [])[] | {owner: (.package | named), packages: [.packages[] | named]}] as $runs
       | [($m.always // [])[] | named] as $always
       # Place every changed path: the packages whose code it is, and those where only the tests changed.
-      | [$changes[] | .path as $p | .status as $s
+      | def place: .path as $p | .status as $s
           | [$reads[] | select(.paths as $re | $p | hits($re)) | .owner] as $readers
-          | (if $p | hits($m.all // []) then {stop: "the map sends \($p) to every package"}
-             elif $p | test("(^|/)(go\\.mod|go\\.sum|go\\.work|go\\.work\\.sum)$|(^|/)vendor/") then {stop: "module change in \($p)"}
-             elif $s != "A" and $s != "M" then {stop: "\($p) was removed, renamed or changed its type"}
-             elif $embedded[$p] then {stop: "\($p) is embedded"}
-             elif ($p | endswith(".go")) and $byDir[$p | dir] then
-               [$byDir[$p | dir]] as $own | if $p | endswith("_test.go") then {tests: $own} else {code: $own} end
-             elif $p | in_package_tree then {stop: "\($p) is another file in the tree of a package"}
-             else {} end) as $place
-          | if $place.stop then $place
-            elif $place == {} and $readers == [] and ($p | hits($m.ignore // []) | not) then {stop: "\($p) is not Go code of a known package"}
-            else {code: (($place.code // []) + $readers), tests: ($place.tests // [])} end] as $placed
+          | [$testReads[] | select(.paths as $re | $p | hits($re)) | .owner] as $testReaders
+          | (if ($p | endswith(".go")) and $byDir[$p | dir] then [$byDir[$p | dir]] else [] end) as $own
+          | if $p | hits($m.all // []) then {stop: "the map sends \($p) to every package"}
+            elif $p | test("(^|/)(go\\.mod|go\\.sum|go\\.work|go\\.work\\.sum)$|(^|/)vendor/") then {stop: "module change in \($p)"}
+            elif $s != "A" and $s != "M" then {stop: "\($p) was removed, renamed or changed its type"}
+            elif ($p | test("\\.(c|cc|cpp|cxx|m|h|hh|hpp|hxx|f|F|for|f90|s|S|sx|swig|swigcxx|syso)$")) and (($p | in_package_tree) or $byDir[$p | dir])
+            then {stop: "\($p) may be compiled into a package"}
+            elif $own == [] and $embedded[$p] == null and $readers == [] and $testReaders == [] and ($p | hits($m.ignore // []) | not)
+            then {stop: (if $p | in_package_tree then "\($p) is another file in the tree of a package" else "\($p) is not Go code of a known package" end)}
+            else ($p | endswith("_test.go")) as $onlyTests
+              | {code: ((if $onlyTests then [] else $own end) + ($embedded[$p].code // []) + $readers | unique),
+                 tests: ((if $onlyTests then $own else [] end) + ($embedded[$p].tests // []) + $testReaders | unique)} end;
+        [$changes[] | place] as $placed
       | ([$placed[] | .stop // empty] | first) as $stop
       | if $stop then stop($stop) else
           (reduce ($rows[] | select(.test | not)) as $r ({}; .[$r.owner] += ($r.Deps // []))) as $imports
@@ -162,9 +274,22 @@ jq -cn --arg root "$root" --slurpfile map "$tmp/map" --slurpfile changes "$tmp/c
           | def grow: . as $hit | (. + ([$known | keys[] | . as $o | select($hit[$o] | not)
                 | select(any(($imports[$o] // [])[]; $hit[.]) or any($runs[] | select(.owner == $o) | .packages[]; $hit[.]))] | set)) as $next
               | if ($next | length) == ($hit | length) then $hit else $next | grow end;
-          ([$placed[].code[]] | set | grow) as $code
-          | [$known | keys[] | . as $o | select($code[$o] or any(($testImports[$o] // [])[]; $code[.]))]
-          | {all: false, packages: (. + [$placed[].tests[]] + $always | unique)}
+          # The packages to run for a change of the code of some packages and of the tests of others.
+          def affected: .tests as $tests | (.code | set | grow) as $code
+            | [$known | keys[] | . as $o | select($code[$o] or any(($testImports[$o] // [])[]; $code[.]))] + $tests + $always | unique;
+          if $logs == "" then {all: false, packages: ({code: [$placed[].code[]], tests: [$placed[].tests[]]} | affected)}
+          else
+            $opened[0] as $opened
+            | [$opened | group_by(.path)[] | {path: .[0].path, by: [.[].by | $byDir[.] // error("\(.) is not a known package")]}
+                | . + {place: ({path, status: "M"} | place)} | select(.place.stop | not)]
+            # Few different places, many files: the graph is walked once for each place.
+            | [group_by(.place)[] | (.[0].place | affected | set) as $runs | .[] | .path as $path | .by[] | select($runs[.] | not) | {package: ., path: $path}]
+            | {uncovered: (. | sort), read: ($opened | [.[].path] | unique | length), by: ($opened | [.[].by] | unique | length)}
+          end
         end
     end' > "$tmp/out" 2> "$tmp/out.err" || all "selection failed: $(head -c 200 "$tmp/out.err" | tr '\n' ' ')"
-cat "$tmp/out"
+if [ -z "$logs" ]; then cat "$tmp/out"; exit 0; fi
+jq -e 'has("uncovered")' "$tmp/out" >/dev/null 2>&1 || all "$(jq -r .reason "$tmp/out")"
+jq -r '"affected-go-packages: \(.read) files of the repository are read by the tests of \(.by) packages, \(.uncovered | length) without cover",
+  (.uncovered[] | "  \(.package) reads \(.path), but a change of it would not run that package; name it in testReads")' "$tmp/out"
+jq -e '.uncovered == []' "$tmp/out" >/dev/null || exit 1
