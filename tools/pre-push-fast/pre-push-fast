@@ -28,7 +28,7 @@ Modes and options:
                 the pushed commit; vet, lint and tests need it checked out without other changes.
                 Refused, because they would bypass the required CI check: a push straight to the branch of --base, its
                 deletion, and a tag on a commit that this branch did not have at the last git fetch
-  --base REF    branch the work will merge into (default origin/main)
+  --base REF    branch the work will merge into (default origin/main); with --hook a fetched branch of a remote
   --tree        check the format and shell syntax of every tracked file, for the required CI check
   --history     only look for secrets in the whole history of HEAD, for the required CI check; a shallow clone fails
   --budget      run COMMAND for at most SECONDS; fail when it fails or when its output shows a failure by then
@@ -78,6 +78,7 @@ case "${1:-}" in
       esac
       shift
     done
+    [ "$hook" = 0 ] || [ "$mode" = range ] || usage_error "--hook checks the pushed refs, --$mode does not"
     ;;
 esac
 command -v git >/dev/null 2>&1 || { echo 'pre-push: git is not installed' >&2; exit 3; }
@@ -225,17 +226,18 @@ head="$(git rev-parse --verify HEAD)" || die 'no HEAD commit'
 commits=() old_tips=()
 if [ "$hook" = 1 ]; then
   # These checks are quick only because every change passes the required CI check before it is on this branch.
-  full="$(git rev-parse --symbolic-full-name --verify --quiet "$base_ref")" || die "no $base_ref here; run git fetch"
-  case "$full" in
-    refs/heads/*) main="${full#refs/heads/}" ;;
-    refs/remotes/*)
-      main="${full#refs/remotes/}" remote="${main%%/*}"
-      # The name of a remote may contain a slash.
-      while IFS= read -r name; do case "$main" in "$name"/*) remote="$name" ;; esac; done < <(git remote)
-      main="${main#"$remote"/}"
-      ;;
-    *) die "--base $base_ref does not name a branch, so nothing tells which pushes go around the required CI check" ;;
-  esac
+  # Only what was fetched tells what is on it: a local branch can be ahead, and a local branch or tag can have the name
+  # origin/main.
+  fetched="${base_ref#refs/}" fetched="refs/remotes/${fetched#remotes/}"
+  git show-ref --verify --quiet "$fetched" || fetched="$fetched/HEAD" # the name of a remote stands for its default branch
+  fetched="$(git symbolic-ref --quiet "$fetched" || printf '%s' "$fetched")"
+  case "$fetched" in refs/remotes/*) ;; *) die "--base $base_ref is not a branch of a remote" ;; esac
+  git show-ref --verify --quiet "$fetched" || die "$base_ref is not a fetched branch of a remote; run git fetch"
+  main="${fetched#refs/remotes/}" remote="${fetched#refs/remotes/}" remote="${remote%%/*}"
+  # The name of a remote may contain a slash.
+  while IFS= read -r name; do case "$main" in "$name"/*) remote="$name" ;; esac; done < <(git remote)
+  main="${main#"$remote"/}"
+  base_ref="$fetched"
   line=''
   while IFS= read -r line || [ -n "$line" ]; do
     [ -n "$line" ] || continue
@@ -257,8 +259,8 @@ if [ "$hook" = 1 ]; then
       refs/tags/*)
         status=0
         git merge-base --is-ancestor "$commit" "$base_ref" || status=$?
-        [ "$status" -le 1 ] || die "cannot compare ${remote_ref#refs/tags/} with $base_ref; run git fetch"
-        [ "$status" -eq 0 ] || die "tag ${remote_ref#refs/tags/} is refused: its commit is not on $base_ref (run git fetch if it was just merged)"
+        [ "$status" -le 1 ] || die "cannot compare ${remote_ref#refs/tags/} with ${base_ref#refs/remotes/}; run git fetch"
+        [ "$status" -eq 0 ] || die "tag ${remote_ref#refs/tags/} is refused: its commit is not on ${base_ref#refs/remotes/} (run git fetch if it was just merged)"
         ;;
     esac
     commits+=("$commit")

@@ -107,18 +107,34 @@ expect push-main-after-a-branch 1 "no direct push to main" hook "refs/heads/y $c
 expect push-main-with-full-base 1 "no direct push to main" hook "HEAD $clean refs/heads/main $released\n" --base refs/remotes/origin/main
 # However the base is written, its branch is the protected one.
 git update-ref refs/remotes/origin/release/1.0 "$released"; git update-ref refs/remotes/up/stream/main "$released"
-git update-ref refs/heads/release/1.0 "$released"; git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
 git config remote.up/stream.url "$tmp/none"
-for base in refs/heads/release/1.0 origin/release/1.0 refs/remotes/origin/release/1.0; do
+for base in origin/release/1.0 refs/remotes/origin/release/1.0; do
   expect "base-$base" 1 "no direct push to release/1.0" hook "HEAD $clean refs/heads/release/1.0 $released\n" --base "$base"
 done
-for base in main refs/heads/main origin/HEAD origin remotes/origin/main up/stream/main; do
+for base in origin/HEAD origin remotes/origin/main up/stream/main; do
   expect "base-$base" 1 "no direct push to main" hook "HEAD $clean refs/heads/main $released\n" --base "$base"
 done
-expect base-is-no-branch 1 "does not name a branch" hook "HEAD $clean refs/heads/x $zero\n" --base "$released"
+# A local branch is no base: it can be ahead of what was merged.
+for base in main refs/heads/main "$released"; do
+  expect "base-local-$base" 1 "is not a fetched branch of a remote" hook "refs/tags/v1 $clean refs/tags/v1 $zero\n" --base "$base"
+done
 git config --unset remote.up/stream.url
 git update-ref -d refs/remotes/origin/release/1.0; git update-ref -d refs/remotes/up/stream/main
-git update-ref -d refs/heads/release/1.0; git symbolic-ref -d refs/remotes/origin/HEAD
+git symbolic-ref -d refs/remotes/origin/HEAD
+# A local branch or a tag that has the name of the fetched one does not take its place.
+git update-ref refs/heads/origin/main "$clean"; git update-ref refs/tags/origin/main "$clean"
+expect same-name-push-main 1 "no direct push to main" hook "HEAD $clean refs/heads/main $released\n"
+expect same-name-tag 1 "its commit is not on origin/main" hook "refs/tags/v1 $clean refs/tags/v1 $zero\n"
+git update-ref -d refs/remotes/origin/main
+expect same-name-not-fetched-push 1 "is not a fetched branch of a remote" hook "HEAD $clean refs/heads/main $released\n"
+expect same-name-not-fetched-delete 1 "is not a fetched branch of a remote" hook "(delete) $zero refs/heads/main $released\n"
+expect same-name-not-fetched-tag 1 "is not a fetched branch of a remote" hook "refs/tags/v1 $clean refs/tags/v1 $zero\n"
+git update-ref refs/remotes/origin/main "$released"
+git update-ref -d refs/heads/origin/main; git update-ref -d refs/tags/origin/main
+for other in tree history; do
+  expect "hook-with-$other" 2 "--hook checks the pushed refs" hook "HEAD $clean refs/heads/main $released\n" "--$other"
+done
 expect push-typed-with-spaces 1 "no direct push to main" hook "HEAD^{/a HEAD b} $clean refs/heads/main $released\n"
 expect push-main-gate-passed 0 "the caller states that $clean passed the full gate" passed "$clean" "HEAD $clean refs/heads/main $released\n"
 expect push-main-other-commit-passed 1 "no direct push to main" passed "$released" "HEAD $clean refs/heads/main $released\n"
@@ -129,7 +145,7 @@ expect push-annotated-tag-on-main 0 "no leaks found" hook "refs/tags/on $(git re
 expect push-tag-beside-main 1 "tag v1 is refused: its commit is not on origin/main" hook "refs/tags/v1 $clean refs/tags/v1 $zero\n"
 expect push-annotated-tag-beside-main 1 "tag beside is refused" hook "refs/tags/beside $(git rev-parse beside) refs/tags/beside $zero\n"
 expect push-tag-beside-main-gate-passed 1 "tag v1 is refused" passed "$clean" "refs/tags/v1 $clean refs/tags/v1 $zero\n"
-expect push-tag-without-base 1 "no origin/none here; run git fetch" hook "refs/tags/v1 $released refs/tags/v1 $zero\n" --base origin/none
+expect push-tag-without-base 1 "origin/none is not a fetched branch of a remote" hook "refs/tags/v1 $released refs/tags/v1 $zero\n" --base origin/none
 expect delete-tag 0 "no commit is pushed" hook "(delete) $zero refs/tags/v1 $released\n"
 expect delete-main 1 "this push would delete main" hook "(delete) $zero refs/heads/main $released\n"
 expect delete-main-gate-passed 1 "this push would delete main" passed "$released" "(delete) $zero refs/heads/main $released\n"
