@@ -23,6 +23,16 @@
   "platforms": ["darwin-arm64", "linux-amd64"],
   "requires": ["awk"],
   "test": "bash test.sh",
+  "distinct_from": [
+    {
+      "tool": "install-vendir",
+      "reason": "install-vendir downloads the vendir binary; check-ci-tool-pins statically audits GitHub Actions workflow files for pinned security scanner release assets"
+    },
+    {
+      "tool": "pr-flow",
+      "reason": "pr-flow polls and lands GitHub pull requests and CI runs; check-ci-tool-pins statically audits workflow files for pinned security scanner release assets"
+    }
+  ],
   "status": "trial",
   "origin": {
     "date": "2026-12-22",
