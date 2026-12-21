@@ -1,0 +1,32 @@
+{
+  "schema": "tool/v1",
+  "name": "check-ci-tool-pins",
+  "summary": "Use when CI fetches security scanners: only the exact pinned release assets pass",
+  "intents": [
+    "check scanner pins in ci workflows",
+    "pin gosec osv-scanner gitleaks release assets",
+    "verify scanner sha256 pins",
+    "refuse building scanners from source in ci",
+    "check govulncheck module pin"
+  ],
+  "tags": ["ci", "security", "github-actions", "supply-chain"],
+  "kind": "script",
+  "scope": "global",
+  "entry": "check-ci-tool-pins",
+  "language": "bash",
+  "side_effects": "read",
+  "exit_codes": {
+    "0": "no finding",
+    "1": "finding, or awk failed (fails closed)",
+    "2": "usage error"
+  },
+  "platforms": ["darwin-arm64", "linux-amd64"],
+  "requires": ["awk"],
+  "test": "bash test.sh",
+  "status": "trial",
+  "origin": {
+    "date": "2026-12-22",
+    "builder": "claude-opus-5-5",
+    "task": "rice-kb:.scratch/rice-ci-v1/issues/ci-tool-pin-guard-gaps-20261221.md"
+  }
+}
