@@ -221,6 +221,45 @@ plant gitleaks-tar-without-separator matrix ci.yml 's/-C "\$tools" -- gitleaks/-
 plant osv-removed matrix security.yml 's/ *- scanner: osv-scanner\n(?: *(?:url|sha256): [^\n]*\n)*//' 'osv-scanner is required but no workflow fetches its pinned asset'
 plant govulncheck-removed inline sast.yml 's/^ *GOBIN="\$tools" go install golang.org[^\n]*\n//m' 'govulncheck is required but no workflow fetches its pinned module'
 
+# control NAME LAYOUT FILE PERL [REQUIRE]: a valid variation must still pass.
+control() {
+  local name="$1" layout="$2" file="$3" expr="$4" require="${5:-}"
+  [ -n "$require" ] || { [ "$layout" = matrix ] && require="$ALL" || require=gitleaks,gosec,govulncheck; }
+  rm -rf "$TMP/case"
+  cp -R "$TMP/$layout" "$TMP/case"
+  perl -0pi -e "$expr" "$TMP/case/$file"
+  if cmp -s "$TMP/$layout/$file" "$TMP/case/$file"; then bad "$name: the control did not apply"; return; fi
+  run "$TMP/case" "$require"
+  if [ "$RC" = 0 ] && [ "$OUT" = 'check-ci-tool-pins: ok' ]; then ok; else bad "$name: rc=$RC: $OUT"; fi
+}
+
+# Finding 1: trailing comment hash must not satisfy pinned sha256.
+plant sha-in-trailing-comment matrix security.yml "s/$GOSEC_SHA/$ZEROS # was $GOSEC_SHA/" "gosec asset $PIN"
+plant sha-in-comment-next-line matrix ci.yml "s/$GL_SHA/\"\\\$tools\/gitleaks.tar.gz\"\n          # $GL_SHA/" "gitleaks asset $PIN"
+control valid-sha-with-trailing-comment matrix security.yml "s/(sha256: $GOSEC_SHA)/\$1 # pinned v2.30.0/"
+
+# Finding 2: block scalar headers with comments, indentation or chomping indicators.
+plant block-header-comment-no-strict matrix security.yml 's/(run: \|)\n( *)set -euo pipefail\n/$1 # install\n/' "$STRICT"
+plant block-header-indent-chomp-no-arch inline sast.yml 's/run: \|(\n(?:.*\n)*?) *\[\[ "\$\(uname -m\)" == x86_64.*\n/run: |2-$1/' "$ARCH"
+control block-header-with-comment matrix security.yml 's/run: \|/run: | # install/'
+control block-header-with-indent-chomp-and-comment inline sast.yml 's/run: \|/run: |2- # strip/'
+
+# Finding 3: non-fetch-asset downloads, releases/latest/download, and non-GitHub URLs.
+CURL_MSG='scanners must be fetched with fetch-asset.sh and a pinned sha256, not curl or wget'
+plant curl-scanner-download matrix ci.yml "s|tools/fetch/fetch-asset.sh $GL_URL|curl -fsSL $GL_URL|" "$CURL_MSG"
+plant releases-latest-download matrix security.yml 's|download/v2\.7\.0/osv-scanner_linux_amd64|latest/download/osv-scanner_linux_amd64|' "$ASSET"
+plant non-github-matrix-url matrix security.yml "s|\Q$OSV_URL\E|https://mirror.example.com/osv-scanner_linux_amd64|" "$ASSET"
+control non-scanner-curl matrix ci.yml 's|(mkdir -p ctags)|$1\n          curl -fsSL https://example.com/notes.txt -o ctags/notes.txt|'
+
+# Finding 4: arch guard echo-only, arch overwritten, set +e after strict mode, unpinned container image.
+STRICT_DROP='must keep strict mode (set -euo pipefail)'
+IMAGE_MSG='scanner container image must be pinned by @sha256 digest'
+plant arch-guard-echo-only matrix ci.yml 's|\{ echo "the gitleaks asset[^}]*; exit 1; \}|echo "would exit 1"|' "$ARCH"
+plant arch-overwritten matrix security.yml 's|(arch=\$\(uname -m\))|$1\n            arch=x86_64|' "$ARCH"
+plant strict-mode-dropped matrix security.yml 's|(set -euo pipefail)|$1\n          set +e|' "$STRICT_DROP"
+plant unpinned-scanner-image matrix ci.yml 's|(shell: bash)|$1\n        env:\n          X: 1\n      - name: Container\n        image: ghcr.io/gitleaks/gitleaks:latest\n        shell: bash|' "$IMAGE_MSG"
+control pinned-scanner-image matrix ci.yml "s|(shell: bash)|\$1\n        env:\n          X: 1\n      - name: Container\n        image: ghcr.io/gitleaks/gitleaks\@sha256:$GL_SHA\n        shell: bash|"
+
 # Usage.
 OUT="$("$SH" "$TOOL" 2>&1)"; RC=$?
 if [ "$RC" = 2 ] && [[ "$OUT" == *'name at least one workflow file'* ]]; then ok; else bad "no file: rc=$RC: $OUT"; fi

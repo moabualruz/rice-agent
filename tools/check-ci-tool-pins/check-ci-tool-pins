@@ -67,15 +67,38 @@ done
 read -r -d '' program <<'AWK'
 function err(line, msg) { printf "check-ci-tool-pins: %s:%d: %s\n", file, line, msg; bad = 1 }
 
+# Strip an unquoted trailing YAML/shell comment introduced by whitespace (or at column 1).
+function strip_comment(s,    i, len, c, sq, dq, prev) {
+  len = length(s); sq = 0; dq = 0; prev = ""
+  for (i = 1; i <= len; i++) {
+    c = substr(s, i, 1)
+    if (c == "'" && !dq) sq = !sq
+    else if (c == "\"" && !sq) dq = !dq
+    else if (dq && c == "\\") { i++; prev = ""; continue }
+    else if (c == "#" && !sq && !dq && (i == 1 || prev == " " || prev == "\t")) {
+      s = substr(s, 1, i - 1)
+      break
+    }
+    prev = c
+  }
+  sub(/[ \t]+$/, "", s)
+  return s
+}
+
+function has_sha(t, h) {
+  return (t ~ ("(^|[ \t\"':=])" h "([ \t\"']|$)"))
+}
+
 # A run block ends: judge what only the whole block can show.
 function end_block() {
   if (block_fetch && block_mktemp) err(block_mktemp, "a run block that fetches a scanner asset makes its temporary directory outside RUNNER_TEMP")
-  in_run = 0; block_fetch = 0; block_mktemp = 0
+  if (block_fetch && strict_dropped) err(strict_dropped, "a run block that fetches a scanner asset must keep strict mode (set -euo pipefail)")
+  in_run = 0; block_fetch = 0; block_mktemp = 0; strict_dropped = 0
 }
 
 function start_block() {
   end_block()
-  in_run = 1; first = 1; strict = 0; arch = 0; arch_var = 0
+  in_run = 1; first = 1; strict = 0; strict_dropped = 0; arch = 0; arch_var = 0
 }
 
 function end_file() {
@@ -85,30 +108,38 @@ function end_file() {
   for (i = 1; i <= n; i++) if (need[i] > 0) err(need_line[i], name[i] " asset is not followed by its pinned sha256 " sha[i])
 }
 
-function check(t, line,    s, u, m, i, found) {
+function check(t, line,    s, u, m, i, found, is_gh_dl, is_dl_ctx, arch_exit) {
   if (in_run && first) { strict = (t == "set -euo pipefail"); first = 0 }
 
   for (i = 1; i <= n; i++) if (need[i] > 0) {
-    if (index(t, sha[i])) need[i] = 0
+    if (has_sha(t, sha[i])) need[i] = 0
     else if (--need[i] == 0) err(need_line[i], name[i] " asset is not followed by its pinned sha256 " sha[i])
   }
 
+  is_dl_ctx = (t ~ /(^|[ \t])url:[ \t]/ || t ~ /fetch-asset\.sh/ || t ~ /(^|[ \t;&|(])(curl|wget)[ \t]/)
   s = t
-  while (match(s, /https:\/\/github\.com\/[^ "\\]+/)) {
+  while (match(s, /https?:\/\/[^ "'\\]+/)) {
     u = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-    sub(/['"]+$/, "", u)
-    if (u !~ /\/releases\/download\// || u !~ /(gitleaks|gosec|osv-scanner)/) continue
+    if (u !~ /(gitleaks|gosec|osv-scanner)/) continue
+    is_gh_dl = (u ~ /^https:\/\/github\.com\/.*\/releases\/(latest\/)?download\//)
+    if (!is_gh_dl && !is_dl_ctx) continue
     found = 0
     for (i = 1; i <= n; i++) if (kind[i] == "asset" && u == value[i]) {
       found = 1; seen[name[i]] = 1
-      if (index(t, sha[i])) need[i] = 0; else { need[i] = 2; need_line[i] = line }
+      if (has_sha(t, sha[i])) need[i] = 0; else { need[i] = 2; need_line[i] = line }
     }
     if (!found) err(line, "scanner release asset is not the pinned one: " u)
   }
 
+  if ((t ~ /(^|[ \t])(image:|uses:[ \t]*docker:\/\/)/ || t ~ /(^|[ \t;&|(])(docker|podman)[ \t]+(run|pull)[ \t]/) \
+      && t ~ /(gitleaks|gosec|osv-scanner|govulncheck)/ \
+      && t !~ /@sha256:[0-9a-f]{64}/)
+    err(line, "scanner container image must be pinned by @sha256 digest")
+
   s = t
   while (match(s, /[A-Za-z0-9._\/-]+@[A-Za-z0-9._+-]+/)) {
     m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+    if (m ~ /@(sha256|sha512)$/) continue
     if (m ~ /(^|\/)govulncheck@/) {
       if (m == module) seen["govulncheck"] = 1
       else err(line, "govulncheck must be " module ", not " m)
@@ -118,10 +149,17 @@ function check(t, line,    s, u, m, i, found) {
     err(line, "gitleaks, gosec and osv-scanner must not be built with go install or go run")
 
   if (!in_run) return
+  if (t ~ /(^|[ \t;&|(])set[ \t]+([^;|&]*[ \t])?(\+[a-zA-Z]*[eu]|\+o[ \t]+pipefail)/) {
+    strict = 0; strict_dropped = line
+  }
   if (t ~ /^arch="?\$\(uname -m\)"?$/) arch_var = 1
-  if (t ~ /^\[\[ "\$\(uname -m\)" == x86_64 \]\] \|\| .*exit 1/) arch = 1
-  if (arch_var && t ~ /^\[\[ "\$arch" == x86_64 \]\] \|\| .*exit 1/) arch = 1
+  else if (t ~ /(^|[ \t;&|(])arch=/) { arch_var = 0; arch = 0 }
+  arch_exit = "\\|\\|[ \t]*(\\{[^}]*;[ \t]*exit[ \t]+[1-9][0-9]*[ \t]*;?[ \t]*\\}|exit[ \t]+[1-9][0-9]*)$"
+  if (t ~ ("^\\[\\[ \"\\$\\(uname -m\\)\" == x86_64 \\]\\] " arch_exit)) arch = 1
+  if (arch_var && t ~ ("^\\[\\[ \"\\$arch\" == x86_64 \\]\\] " arch_exit)) arch = 1
   if (t ~ /mktemp/ && t !~ /RUNNER_TEMP/ && !block_mktemp) block_mktemp = line
+  if (t ~ /(^|[ \t;&|(])(curl|wget)[ \t]/ && t ~ /(gitleaks|gosec|osv-scanner|\$\{?SCANNER)/)
+    err(line, "scanners must be fetched with fetch-asset.sh and a pinned sha256, not curl or wget")
   # A scanner fetch names its scanner or the matrix variables of one; other release assets are not this tool's.
   if (t ~ /fetch-asset\.sh/ && t ~ /(gitleaks|gosec|osv-scanner|\$\{?SCANNER)/) {
     block_fetch = 1
@@ -150,14 +188,17 @@ FNR == 1 { end_file(); file = FILENAME; buf = ""; for (i = 1; i <= n; i++) need[
   if (t == "") next
   if (in_run && ind <= run_ind) end_block()
   if (t ~ /^#/) next
-  if (t ~ /^(- )?run:[ \t]*[|>][-+]?$/) { start_block(); run_ind = ind; next }
-  if (t ~ /^(- )?run:[ \t]+/) {
+  if (t ~ /^(-[ \t]+)?run:[ \t]*[|>]([1-9][-+]?|[-+][1-9]?)?([ \t]+#.*)?$/) { start_block(); run_ind = ind; next }
+  if (t ~ /^(-[ \t]+)?run:[ \t]+/) {
     start_block(); run_ind = ind
-    sub(/^(- )?run:[ \t]+/, "", t)
-    check(t, FNR)
+    sub(/^(-[ \t]+)?run:[ \t]+/, "", t)
+    t = strip_comment(t)
+    if (t != "") check(t, FNR)
     end_block()
     next
   }
+  t = strip_comment(t)
+  if (t == "") next
   if (t ~ /\\$/) { sub(/\\$/, "", t); if (buf == "") buf_line = FNR; buf = buf t; next }
   if (buf != "") { t = buf t; line = buf_line; buf = "" } else line = FNR
   check(t, line)
