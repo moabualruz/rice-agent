@@ -17,6 +17,7 @@ mkdir "$tmp/bin" "$tmp/work"
 cat >"$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 printf '%s\n' "gh $*" >>"$ST/argv"
+pause() { [ "$BREAK" != "slow-$1" ] || { : >"$ST/slow"; sleep 1; }; }
 [ -z "${GH_DEBUG:-}${DEBUG:-}" ] || echo "debug is on" >>"$ST/argv"
 case "$*" in
   'api repos/acme/contracts --jq .permissions.admin') [ "$BREAK" != source ] || exit 1; echo "${ADMIN:-true}" ;;
@@ -31,19 +32,20 @@ case "$*" in
     [ "$BREAK" != add ] || exit 1
     key=${8#key=}; [ "$BREAK" != otherkey ] || key='ssh-ed25519 AAAAother'
     ro=true; [ "$BREAK" != writable ] || ro=false
-    echo "77|ci-ro-app|$ro|$key" >>"$ST/keys"; echo 77 ;;
+    echo "77|ci-ro-app|$ro|$key" >>"$ST/keys"; pause key; [ "$BREAK" != noanswer ] || exit 1; echo 77 ;;
   'secret set APP_KEY --app actions --repo acme/app')
-    if [ "$BREAK" = slow ]; then : >"$ST/slow"; sleep 2; fi
-    cat >"$ST/stored"; [ "$BREAK" != set ] || exit 1; echo APP_KEY >>"$ST/secrets" ;;
+    cat >"$ST/stored"; pause secret; [ "$BREAK" != set ] || exit 1; echo APP_KEY >>"$ST/secrets" ;;
+  'api --paginate repos/acme/contracts/keys?per_page=100 --jq .[] | '*) [ -z "${BLIND:-}" ] || exit 1; awk -F'|' '{ print $1 " " $4 }' "$ST/keys" ;;
   'api repos/acme/contracts/keys/77 --jq '*) grep '^77|' "$ST/keys" | cut -d'|' -f2- ;;
   'api -X DELETE repos/acme/contracts/keys/77') [ -z "${STUCK:-}" ] || exit 1; sed -i.bak '/^77|/d' "$ST/keys" ;;
-  'secret delete APP_KEY --app actions --repo acme/app') sed -i.bak '/^APP_KEY$/d' "$ST/secrets" ;;
+  'secret delete APP_KEY --app actions --repo acme/app') grep -qx APP_KEY "$ST/secrets" || exit 1; sed -i.bak '/^APP_KEY$/d' "$ST/secrets" ;;
   *) echo "unexpected: gh $*" >&2; exit 9 ;;
 esac
 GH
 cat >"$tmp/bin/curl" <<'CURL'
 #!/usr/bin/env bash
 printf '%s\n' "curl $*" >>"$ST/argv"
+[ "$1" = -q ] || { echo 'curl without -q first' >&2; exit 9; }
 method='' url="${*: -1}" out=''
 while (($# > 1)); do
   case "$1" in -X) method=$2 ;; -o) out=$2 ;; -H) grep -qx 'X-Vault-Token: tok' "${2#@}" || exit 9 ;; esac
@@ -52,7 +54,8 @@ done
 body=$(cat); : >"$out"
 case "$method $url" in
   'GET http://bao/v1/kv/metadata/ci/app') [ "$BREAK" != baoread ] || { printf 403; exit; }; if [ -s "$ST/bao" ]; then printf 200; else printf 404; fi ;;
-  'POST http://bao/v1/kv/data/ci/app') [ "$BREAK" != baowrite ] || { printf 403; exit; }; printf '%s' "$body" >"$ST/bao"; printf 200 ;;
+  'POST http://bao/v1/kv/data/ci/app') [ "$BREAK" != race ] || { echo '{"data":{"private-key":"other"}}' >"$ST/bao"; printf 400; exit; }; [ "$BREAK" != baowrite ] || { printf 403; exit; }; printf '%s' "$body" >"$ST/bao"; [ "$BREAK" != slow-copy ] || { : >"$ST/slow"; sleep 1; }; [ "$BREAK" != baolost ] || { printf 502; exit; }; printf 200 ;;
+  'GET http://bao/v1/kv/data/ci/app') if [ -s "$ST/bao" ]; then jq '{data: {data: .data}}' "$ST/bao" >"$out"; printf 200; else printf 404; fi ;;
   'DELETE http://bao/v1/kv/metadata/ci/app') : >"$ST/bao"; printf 204 ;;
   *) echo "unexpected: $method $url" >&2; exit 9 ;;
 esac
@@ -115,26 +118,43 @@ done
 fresh; refuse '--bao without a token is refused' 'run it under bao-run' env -u BAO_TOKEN "$entry" "${args[@]}" --confirm
 
 # Every later failure takes back what this run made.
-for b in baowrite add set writable otherkey relist lost; do
+for b in baowrite baolost add noanswer set writable otherkey relist lost; do
   fresh; run env BREAK="$b" "$entry" "${args[@]}" --confirm
   if [[ $rc == 1 ]] && untouched && no_rest && no_leak && ! grep -q 'checked:' "$tmp/out"; then pass "rolled back after: $b"; else fail "rolled back after: $b (exit $rc)"; fi
 done
 fresh; run env BREAK=set STUCK=1 "$entry" "${args[@]}" --confirm
-check 'a rollback that fails names the key' grep -q 'NOT removed, do it by hand: deploy key ci-ro-app (id 77)' "$tmp/out"
+check 'a rollback that fails names the key' grep -q 'MAY STILL EXIST.*deploy key ci-ro-app (id 77)' "$tmp/out"
+check 'a secret that was never stored is not reported as left' grep -q 'not there.*Actions secret APP_KEY' "$tmp/out"
+fresh; run env BREAK=noanswer BLIND=1 "$entry" "${args[@]}" --confirm
+check 'a rollback that cannot look says so' grep -q 'MAY STILL EXIST.*deploy key ci-ro-app of' "$tmp/out"
+fresh; run env BREAK=race "$entry" "${args[@]}" --confirm
+check 'an item somebody else wrote meanwhile stays' grep -q '"other"' "$ST/bao"
+check 'and is named' grep -q 'left alone.*OpenBao item' "$tmp/out"
 
-fresh; rc=0
-env PATH="$tmp/bin:$PATH" TMPDIR="$tmp/work" BAO_ADDR=http://bao BAO_TOKEN=tok BREAK=slow "$entry" "${args[@]}" --confirm >"$tmp/out" 2>&1 & pid=$!
-for _ in $(seq 100); do [[ ! -e $ST/slow ]] || break; sleep 0.1; done
-kill -TERM "$pid"; wait "$pid" || rc=$?
-check 'TERM exits 143' test "$rc" = 143
-check 'TERM takes everything back' untouched
-check 'TERM leaves no file' no_rest
+# Stop the run in the middle of each change, after it took effect and before its answer. TERM reaches only the tool;
+# INT and QUIT come from the keyboard and reach gh and curl too, so the whole process group gets them.
+set -m
+for step in copy key secret; do
+  for sig in TERM:143 INT:130 QUIT:131 HUP:129; do
+    fresh; rc=0
+    env PATH="$tmp/bin:$PATH" TMPDIR="$tmp/work" BAO_ADDR=http://bao BAO_TOKEN=tok BREAK="slow-$step" "$entry" "${args[@]}" --confirm >"$tmp/out" 2>&1 & pid=$!
+    for _ in $(seq 100); do [[ ! -e $ST/slow ]] || break; sleep 0.05; done
+    if [[ $sig == TERM:* ]]; then kill -TERM "$pid"; else kill "-${sig%:*}" -- "-$pid"; fi
+    wait "$pid" 2>/dev/null || rc=$?
+    if [[ -e $ST/slow && $rc == "${sig#*:}" ]] && untouched && no_rest && no_leak && grep -q 'removed again' "$tmp/out"; then
+      pass "${sig%:*} during: $step"
+    else
+      fail "${sig%:*} during: $step (exit $rc)"
+    fi
+  done
+done
+set +m
 
 usage_case() { local name=$1; shift; fresh; run "$entry" "$@"; if [[ $rc == 2 && ! -s $ST/argv ]]; then pass "usage: $name"; else fail "usage: $name (exit $rc)"; fi; }
 usage_case 'no arguments'
 usage_case 'unknown argument' "${args[@]}" --force
 usage_case 'missing value' --source
-usage_case 'same repository' --source a/b --target a/b --title t --secret S
+usage_case 'same repository' --source a/b --target A/b --title t --secret S
 usage_case 'path in a repository name' --source a/b/../c --target a/d --title t --secret S
 usage_case 'space in the title' --source a/b --target a/c --title 't x' --secret S
 usage_case 'small letters in the secret' --source a/b --target a/c --title t --secret s

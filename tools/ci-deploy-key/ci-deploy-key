@@ -19,7 +19,7 @@ Without --confirm it only checks and prints the plan; nothing is changed.
 It refuses when the deploy key, the secret or the OpenBao item exists already, when gh is not an administrator of both
 repositories, or when it cannot find out. The key pair exists only in a private temporary directory that is removed on
 every exit. The private half goes to gh and curl on stdin: never into an argument, the output or a log. When a step
-fails, whatever this run created is removed again.
+fails or is stopped, whatever this run created is removed again, or named when that fails.
 
 Options:
   --source OWNER/REPO  the private repository to read
@@ -31,7 +31,7 @@ Options:
   --confirm            make the changes
   -h, --help           print this help and exit
 
-Exit codes: 0 done or plan printed, 1 refused or failed, 2 usage error, 129 HUP, 130 INT, 143 TERM.
+Exit codes: 0 done or plan printed, 1 refused or failed, 2 usage error, 129 HUP, 130 INT, 131 QUIT, 143 TERM.
 
 Example:
   bao-run -- ci-deploy-key --source acme/contracts --target acme/app --title ci-ro-app \
@@ -65,7 +65,7 @@ done
 repo_name='^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*$'
 [[ $source_repo =~ $repo_name ]] || usage_error '--source must be OWNER/REPO'
 [[ $target =~ $repo_name ]] || usage_error '--target must be OWNER/REPO'
-[[ $source_repo != "$target" ]] || usage_error '--source and --target are the same repository'
+! grep -qixF -- "$source_repo" <<<"$target" || usage_error '--source and --target are the same repository'
 [[ $title =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || usage_error '--title must be letters, digits, dot, dash or underscore'
 [[ $secret =~ ^[A-Z_][A-Z0-9_]*$ ]] || usage_error '--secret must be capital letters, digits or underscore'
 tools='gh ssh-keygen'
@@ -75,27 +75,58 @@ if [[ -n $bao ]]; then [[ -n ${BAO_ADDR:-} && -n ${BAO_TOKEN:-} ]] || fail '--ba
 
 # bao_call METHOD KIND: prints the HTTP status; the body to send comes on stdin and the answer goes to $work/answer.
 bao_call() {
-  curl -sS -m 30 -o "$work/answer" -w '%{http_code}' -X "$1" --data-binary @- \
-    -H @<(printf 'X-Vault-Token: %s\n' "$BAO_TOKEN") "$BAO_ADDR/v1/${bao%%/*}/$2/${bao#*/}"
+  # -q first: a .curlrc could write a trace with the token and the key.
+  curl -q -sS -m 30 --noproxy '*' -o "$work/answer" -w '%{http_code}' -X "$1" --data-binary @- \
+    -H @<(printf 'X-Vault-Token: %s\n' "$BAO_TOKEN") "${BAO_ADDR%/}/v1/${bao%%/*}/$2/${bao#*/}"
 }
 secret_names() { gh api --paginate "repos/$target/actions/secrets?per_page=100" --jq '.secrets[].name'; }
 
-work='' key_id='' made_secret=0 made_copy=0 finished=0
-undo_key() { gh api -X DELETE "repos/$source_repo/keys/$key_id" >/dev/null 2>&1; }
-undo_secret() { gh secret delete "$secret" --app actions --repo "$target" >/dev/null 2>&1; }
-undo_copy() { [[ $(bao_call DELETE metadata </dev/null 2>/dev/null) == 204 ]]; }
+work='' public='' key_id='' asked_copy=0 asked_key=0 asked_secret=0 finished=0
+# A stop can fall between a change and its answer, so cleanup looks for what was asked for and compares it with this
+# run's key pair. It never removes a deploy key or an OpenBao item by name alone: the id GitHub gave or the key itself has to match.
+undo_key() {
+  local keys id=$key_id
+  if [[ -z $id ]]; then
+    keys=$(gh api --paginate "repos/$source_repo/keys?per_page=100" --jq '.[] | "\(.id) \(.key)"' 2>/dev/null) || return 1
+    id=$(awk -v key="$public" '{ id = $1; sub(/^[^ ]+ /, "") } $0 == key { print id; exit }' <<<"$keys")
+    [[ -n $id ]] || return 2
+  fi
+  gh api -X DELETE "repos/$source_repo/keys/$id" >/dev/null 2>&1
+}
+undo_secret() { # it was not there before this run
+  local now
+  ! gh secret delete "$secret" --app actions --repo "$target" >/dev/null 2>&1 || return 0
+  now=$(secret_names 2>/dev/null) || return 1
+  grep -qxF -- "$secret" <<<"$now" || return 2
+  return 1
+}
+undo_copy() {
+  local code
+  code=$(bao_call GET data </dev/null 2>/dev/null) || return 1
+  [[ $code != 404 ]] || return 2
+  [[ $code == 200 ]] || return 1
+  jq -e --rawfile key "$work/key" '.data.data["private-key"] == $key' "$work/answer" >/dev/null 2>&1 || return 3
+  [[ $(bao_call DELETE metadata </dev/null 2>/dev/null) == 204 ]]
+}
 undo() { # undo FUNCTION WHAT
-  if "$1"; then say "removed again: $2" >&2; else say "NOT removed, do it by hand: $2" >&2; fi
+  local rc=0
+  "$1" || rc=$?
+  case $rc in
+    0) say "removed again: $2" >&2 ;;
+    2) say "not there, nothing to remove; look once more in a minute: $2" >&2 ;;
+    3) say "left alone, it does not hold the key of this run: $2" >&2 ;;
+    *) say "MAY STILL EXIST, check it and remove it by hand: $2" >&2 ;;
+  esac
 }
 cleanup() {
   local status=$?
   trap - EXIT
-  trap '' HUP INT TERM
+  trap '' HUP INT QUIT TERM
   set +e
   if [[ $finished == 0 ]]; then
-    [[ -z $key_id ]] || undo undo_key "deploy key $title (id $key_id) of $source_repo"
-    [[ $made_secret == 0 ]] || undo undo_secret "Actions secret $secret of $target"
-    [[ $made_copy == 0 ]] || undo undo_copy "OpenBao item $bao"
+    [[ $asked_key == 0 ]] || undo undo_key "deploy key $title${key_id:+ (id $key_id)} of $source_repo"
+    [[ $asked_secret == 0 ]] || undo undo_secret "Actions secret $secret of $target"
+    [[ $asked_copy == 0 ]] || undo undo_copy "OpenBao item $bao"
   fi
   [[ -z $work ]] || rm -rf -- "$work"
   exit "$status"
@@ -103,6 +134,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
+trap 'exit 131' QUIT
 trap 'exit 143' TERM
 
 for repo in "$source_repo" "$target"; do
@@ -137,20 +169,17 @@ public=$(cut -d ' ' -f 1,2 "$work/key.pub")
 
 if [[ -n $bao ]]; then
   # cas 0: OpenBao writes only when the item does not exist, so an item that is there now is the one of this run.
+  asked_copy=1
   code=$(jq -n --rawfile key "$work/key" '{options: {cas: 0}, data: {"private-key": $key}}' | bao_call POST data) || code=none
-  [[ $code == 200 ]] || fail "storing the backup copy failed (HTTP $code); look whether OpenBao has $bao"
-  made_copy=1
+  [[ $code == 200 ]] || fail "storing the backup copy failed (HTTP $code)"
   say "stored the backup copy $bao"
 fi
 
-# The answer of GitHub names the new key. Without a usable one, say what to look for: the key may exist.
+asked_key=1
 key_id=$(gh api -X POST "repos/$source_repo/keys" -f title="$title" -f key="$public" -F read_only=true --jq .id) || key_id=''
-if [[ ! $key_id =~ ^[0-9]+$ ]]; then
-  key_id=''
-  fail "adding the deploy key failed; look for $title with: gh repo deploy-key list --repo $source_repo"
-fi
+[[ $key_id =~ ^[0-9]+$ ]] || { key_id=''; fail 'adding the deploy key failed'; }
 say "added the deploy key $title (id $key_id)"
-made_secret=1
+asked_secret=1
 gh secret set "$secret" --app actions --repo "$target" <"$work/key" >/dev/null || fail "storing the secret $secret failed"
 
 seen=$(gh api "repos/$source_repo/keys/$key_id" --jq '[.title, .read_only, .key] | join("|")') || fail 'cannot read the new deploy key back'

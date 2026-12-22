@@ -20,6 +20,7 @@
     "2": "usage error",
     "129": "HUP received",
     "130": "INT received",
+    "131": "QUIT received",
     "143": "TERM received"
   },
   "platforms": [
