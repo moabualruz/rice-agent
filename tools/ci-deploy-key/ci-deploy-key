@@ -31,7 +31,7 @@ Options:
   --confirm            make the changes
   -h, --help           print this help and exit
 
-Exit codes: 0 done or plan printed, 1 refused or failed, 2 usage error, 129 HUP, 130 INT, 131 QUIT, 143 TERM.
+Exit codes: 0 done or plan printed, 1 refused or failed, 2 usage error, 129 HUP, 130 INT, 131 QUIT, 141 PIPE, 143 TERM.
 
 Example:
   bao-run -- ci-deploy-key --source acme/contracts --target acme/app --title ci-ro-app \
@@ -121,7 +121,7 @@ undo() { # undo FUNCTION WHAT
 cleanup() {
   local status=$?
   trap - EXIT
-  trap '' HUP INT QUIT TERM
+  trap '' HUP INT PIPE QUIT TERM
   set +e
   if [[ $finished == 0 ]]; then
     [[ $asked_key == 0 ]] || undo undo_key "deploy key $title${key_id:+ (id $key_id)} of $source_repo"
@@ -135,6 +135,7 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 131' QUIT
+trap 'exit 141' PIPE
 trap 'exit 143' TERM
 
 for repo in "$source_repo" "$target"; do

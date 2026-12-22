@@ -150,6 +150,11 @@ for step in copy key secret; do
 done
 set +m
 
+# The reader of the output goes away in the middle: the messages of cleanup must not stop cleanup.
+fresh
+env PATH="$tmp/bin:$PATH" TMPDIR="$tmp/work" BAO_ADDR=http://bao BAO_TOKEN=tok BREAK=slow-key "$entry" "${args[@]}" --confirm 2>&1 | grep -m1 "stored the backup" >"$tmp/out" || true
+if [[ -e $ST/slow ]] && untouched && no_rest; then pass "a reader that goes away"; else fail "a reader that goes away"; fi
+
 usage_case() { local name=$1; shift; fresh; run "$entry" "$@"; if [[ $rc == 2 && ! -s $ST/argv ]]; then pass "usage: $name"; else fail "usage: $name (exit $rc)"; fi; }
 usage_case 'no arguments'
 usage_case 'unknown argument' "${args[@]}" --force

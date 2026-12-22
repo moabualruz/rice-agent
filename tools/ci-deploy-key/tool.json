@@ -21,6 +21,7 @@
     "129": "HUP received",
     "130": "INT received",
     "131": "QUIT received",
+    "141": "PIPE received: the reader of the output went away",
     "143": "TERM received"
   },
   "platforms": [
