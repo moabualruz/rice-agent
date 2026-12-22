@@ -101,6 +101,7 @@ verified. The GitHub repository rename is a coordinator step after this local mi
 | `pr-flow` | checking, watching and landing pull requests and workflow runs |
 | `repo-state` | one compact snapshot of a repository's branch, HEAD and dirty state |
 | `bao-run` | running a command with an OpenBao token that never reaches argv or output |
+| `ci-deploy-key` | a repository's CI needs read-only access to another private repository; a dry run unless `--confirm` |
 
 `rice-agent find` is the source of truth; this table is a convenience.
 
