@@ -9,53 +9,51 @@ export GH_HOST=github.com
 
 usage() {
   cat <<'EOF'
-Usage: ci-deploy-key --source OWNER/REPO --target OWNER/REPO --title TITLE --secret NAME [--bao MOUNT/PATH]
-                     [--dry-run | --confirm]
+Usage: ci-deploy-key --source OWNER/REPO --target OWNER/REPO --title TITLE --secret NAME [--dry-run | --confirm]
 
 Create an ed25519 key pair, add the public half to SOURCE as a read-only deploy key called TITLE and store the private
-half as the Actions secret NAME of TARGET. With --bao a backup copy goes to OpenBao first (KV v2, field private-key).
-Without --confirm it only checks and prints the plan; nothing is changed.
+half as the Actions secret NAME of TARGET. Without --confirm it only checks and prints the plan; nothing is changed.
 
-It refuses when the deploy key, the secret or the OpenBao item exists already, when gh is not an administrator of both
-repositories, or when it cannot find out. The key pair exists only in a private temporary directory that is removed on
-every exit. The private half goes to gh and curl on stdin: never into an argument, the output or a log. When a step
-fails or is stopped, whatever this run created is removed again, or named when that fails.
+It refuses when the deploy key or the secret exists already, when gh is not an administrator of both repositories, or
+when it cannot find out. The private half exists only in a private temporary directory that is removed on every exit,
+and goes to gh on stdin: never into an argument, the output or a log. There is no backup copy: a lost key is replaced
+by a new one. When a step fails or is stopped, the deploy key is removed again, or named when that fails.
 
 Options:
   --source OWNER/REPO  the private repository to read
   --target OWNER/REPO  the repository whose CI reads it
   --title TITLE        title of the deploy key: letters, digits, dot, dash and underscore
   --secret NAME        name of the Actions secret: capital letters, digits and underscore
-  --bao MOUNT/PATH     OpenBao item for the backup copy; needs BAO_ADDR and BAO_TOKEN, so run it under bao-run
   --dry-run            only check and print the plan: the default, and it wins over --confirm
   --confirm            make the changes
   -h, --help           print this help and exit
 
-Exit codes: 0 done or plan printed, 1 refused or failed, 2 usage error, 129 HUP, 130 INT, 131 QUIT, 141 PIPE, 143 TERM.
+Exit codes: 0 done or plan printed, 1 refused or failed, 2 usage error, 129 HUP, 130 INT, 131 QUIT, 143 TERM,
+141 the reader of the output went away.
 
 Example:
-  bao-run -- ci-deploy-key --source acme/contracts --target acme/app --title ci-ro-app \
-    --secret CONTRACTS_DEPLOY_KEY --bao kv/ci/contracts-deploy/app
+  ci-deploy-key --source acme/contracts --target acme/app --title ci-ro-app --secret CONTRACTS_DEPLOY_KEY
 EOF
 }
-say() { printf 'ci-deploy-key: %s\n' "$*"; }
-fail() { printf 'ci-deploy-key: %s\n' "$*" >&2; exit 1; }
+# In a subshell, because the reader of the output may be gone: the subshell takes the SIGPIPE, and with it the text that
+# bash would keep after a failed write and put into the next command substitution. The run then ends through cleanup.
+say() { (printf 'ci-deploy-key: %s\n' "$*"); }
+fail() { (printf 'ci-deploy-key: %s\n' "$*" >&2) || true; exit 1; }
 usage_error() { printf 'ci-deploy-key: %s\n' "$1" >&2; echo "Run 'ci-deploy-key --help' for usage." >&2; exit 2; }
 
-source_repo='' target='' title='' secret='' bao='' confirm=0 dry=0
+source_repo='' target='' title='' secret='' confirm=0 dry=0
 while (($#)); do
   case "$1" in
     -h | --help) usage; exit 0 ;;
     --confirm) confirm=1; shift ;;
     --dry-run) dry=1; shift ;;
-    --source | --target | --title | --secret | --bao)
+    --source | --target | --title | --secret)
       (($# > 1)) || usage_error "$1 needs a value"
       case "$1" in
         --source) source_repo=$2 ;;
         --target) target=$2 ;;
         --title) title=$2 ;;
         --secret) secret=$2 ;;
-        --bao) bao=$2; [[ $bao =~ ^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)+$ ]] || usage_error '--bao must be MOUNT/PATH' ;;
       esac
       shift 2
       ;;
@@ -68,65 +66,27 @@ repo_name='^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9._-]*$'
 ! grep -qixF -- "$source_repo" <<<"$target" || usage_error '--source and --target are the same repository'
 [[ $title =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || usage_error '--title must be letters, digits, dot, dash or underscore'
 [[ $secret =~ ^[A-Z_][A-Z0-9_]*$ ]] || usage_error '--secret must be capital letters, digits or underscore'
-tools='gh ssh-keygen'
-[[ -z $bao ]] || tools+=' curl jq'
-for tool in $tools; do command -v "$tool" >/dev/null || fail "$tool is not installed"; done
-if [[ -n $bao ]]; then [[ -n ${BAO_ADDR:-} && -n ${BAO_TOKEN:-} ]] || fail '--bao needs BAO_ADDR and BAO_TOKEN; run it under bao-run'; fi
+for tool in gh ssh-keygen; do command -v "$tool" >/dev/null || fail "$tool is not installed"; done
 
-# bao_call METHOD KIND: prints the HTTP status; the body to send comes on stdin and the answer goes to $work/answer.
-bao_call() {
-  # -q first: a .curlrc could write a trace with the token and the key.
-  curl -q -sS -m 30 --noproxy '*' -o "$work/answer" -w '%{http_code}' -X "$1" --data-binary @- \
-    -H @<(printf 'X-Vault-Token: %s\n' "$BAO_TOKEN") "${BAO_ADDR%/}/v1/${bao%%/*}/$2/${bao#*/}"
-}
+deploy_keys() { gh api --paginate "repos/$source_repo/keys?per_page=100" --jq '.[] | "\(.id) \(.title) \(.key)"'; }
 secret_names() { gh api --paginate "repos/$target/actions/secrets?per_page=100" --jq '.secrets[].name'; }
 
-work='' public='' key_id='' asked_copy=0 asked_key=0 asked_secret=0 finished=0
-# A stop can fall between a change and its answer, so cleanup looks for what was asked for and compares it with this
-# run's key pair. It never removes a deploy key or an OpenBao item by name alone: the id GitHub gave or the key itself has to match.
-undo_key() {
-  local keys id=$key_id
-  if [[ -z $id ]]; then
-    keys=$(gh api --paginate "repos/$source_repo/keys?per_page=100" --jq '.[] | "\(.id) \(.key)"' 2>/dev/null) || return 1
-    id=$(awk -v key="$public" '{ id = $1; sub(/^[^ ]+ /, "") } $0 == key { print id; exit }' <<<"$keys")
-    [[ -n $id ]] || return 2
-  fi
-  gh api -X DELETE "repos/$source_repo/keys/$id" >/dev/null 2>&1
-}
-undo_secret() { # it was not there before this run
-  local now
-  ! gh secret delete "$secret" --app actions --repo "$target" >/dev/null 2>&1 || return 0
-  now=$(secret_names 2>/dev/null) || return 1
-  grep -qxF -- "$secret" <<<"$now" || return 2
-  return 1
-}
-undo_copy() {
-  local code
-  code=$(bao_call GET data </dev/null 2>/dev/null) || return 1
-  [[ $code != 404 ]] || return 2
-  [[ $code == 200 ]] || return 1
-  jq -e --rawfile key "$work/key" '.data.data["private-key"] == $key' "$work/answer" >/dev/null 2>&1 || return 3
-  [[ $(bao_call DELETE metadata </dev/null 2>/dev/null) == 204 ]]
-}
-undo() { # undo FUNCTION WHAT
-  local rc=0
-  "$1" || rc=$?
-  case $rc in
-    0) say "removed again: $2" >&2 ;;
-    2) say "not there, nothing to remove; look once more in a minute: $2" >&2 ;;
-    3) say "left alone, it does not hold the key of this run: $2" >&2 ;;
-    *) say "MAY STILL EXIST, check it and remove it by hand: $2" >&2 ;;
-  esac
-}
+work='' public='' key_id='' asked_key=0 asked_secret=0 finished=0
 cleanup() {
-  local status=$?
+  local status=$? listed=''
   trap - EXIT
   trap '' HUP INT PIPE QUIT TERM
   set +e
-  if [[ $finished == 0 ]]; then
-    [[ $asked_key == 0 ]] || undo undo_key "deploy key $title${key_id:+ (id $key_id)} of $source_repo"
-    [[ $asked_secret == 0 ]] || undo undo_secret "Actions secret $secret of $target"
-    [[ $asked_copy == 0 ]] || undo undo_copy "OpenBao item $bao"
+  if [[ $asked_key == 1 && $finished == 0 ]]; then
+    # A stop can fall between the request and its answer. The key itself then tells which one is ours, never the title.
+    [[ -n $key_id ]] || { listed=$(deploy_keys 2>/dev/null) && key_id=$(awk -v key="$public" '$3 " " $4 == key { print $1 }' <<<"$listed"); }
+    if [[ -n $key_id ]] && gh api -X DELETE "repos/$source_repo/keys/$key_id" >/dev/null 2>&1; then
+      say "removed the deploy key $title (id $key_id) again" >&2
+    else
+      say "CHECK BY HAND: the deploy key $title (id ${key_id:-unknown}) may still be on $source_repo" >&2
+    fi
+    # Without its deploy key the secret opens nothing, but it would make the next run refuse.
+    [[ $asked_secret == 0 ]] || gh secret delete "$secret" --app actions --repo "$target" >/dev/null 2>&1
   fi
   [[ -z $work ]] || rm -rf -- "$work"
   exit "$status"
@@ -135,46 +95,28 @@ trap cleanup EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 131' QUIT
-trap 'exit 141' PIPE
 trap 'exit 143' TERM
 
 for repo in "$source_repo" "$target"; do
   admin=$(gh api "repos/$repo" --jq .permissions.admin) || fail "cannot read $repo"
   [[ $admin == true ]] || fail "gh is not logged in as an administrator of $repo"
 done
-titles=$(gh api --paginate "repos/$source_repo/keys?per_page=100" --jq '.[].title') || fail "cannot list the deploy keys of $source_repo"
-! grep -qixF -- "$title" <<<"$titles" || fail "$source_repo already has a deploy key called $title; nothing changed"
+keys=$(deploy_keys) || fail "cannot list the deploy keys of $source_repo"
+! awk '{ print $2 }' <<<"$keys" | grep -ixF -- "$title" >/dev/null || fail "$source_repo already has a deploy key called $title; nothing changed"
 names=$(secret_names) || fail "cannot list the Actions secrets of $target"
 ! grep -qxF -- "$secret" <<<"$names" || fail "$target already has the Actions secret $secret; nothing changed"
-work=$(mktemp -d "${TMPDIR:-/tmp}/ci-deploy-key.XXXXXXXX")
-if [[ -n $bao ]]; then
-  # Metadata also shows an item whose newest version was deleted.
-  code=$(bao_call GET metadata </dev/null) || fail 'cannot reach OpenBao'
-  [[ $code != 200 ]] || fail "OpenBao already has $bao; nothing changed"
-  [[ $code == 404 ]] || fail "cannot find out whether OpenBao has $bao (HTTP $code)"
-fi
 
-say "- create an ed25519 key pair in a private temporary directory"
-[[ -z $bao ]] || say "- store the private half as a backup copy in OpenBao: $bao, field private-key"
-say "- add the public half to $source_repo as the read-only deploy key $title"
-say "- store the private half as the Actions secret $secret of $target"
-say "- check read_only=true and the name of the secret, remove the key pair"
+say "1. add a new public key to $source_repo as the read-only deploy key $title"
+say "2. store its private half as the Actions secret $secret of $target"
+say '3. check read_only=true and the name of the secret, remove the key pair from this machine'
 if [[ $confirm == 0 || $dry == 1 ]]; then
   say 'DRY RUN: checks passed, nothing changed. Add --confirm to do it.'
   exit 0
 fi
 
+work=$(mktemp -d "${TMPDIR:-/tmp}/ci-deploy-key.XXXXXXXX")
 ssh-keygen -q -t ed25519 -N '' -C "$title" -f "$work/key" </dev/null >/dev/null || fail 'ssh-keygen failed; nothing changed'
 public=$(cut -d ' ' -f 1,2 "$work/key.pub")
-[[ $public == 'ssh-ed25519 '* ]] || fail 'ssh-keygen made no ed25519 key; nothing changed'
-
-if [[ -n $bao ]]; then
-  # cas 0: OpenBao writes only when the item does not exist, so an item that is there now is the one of this run.
-  asked_copy=1
-  code=$(jq -n --rawfile key "$work/key" '{options: {cas: 0}, data: {"private-key": $key}}' | bao_call POST data) || code=none
-  [[ $code == 200 ]] || fail "storing the backup copy failed (HTTP $code)"
-  say "stored the backup copy $bao"
-fi
 
 asked_key=1
 key_id=$(gh api -X POST "repos/$source_repo/keys" -f title="$title" -f key="$public" -F read_only=true --jq .id) || key_id=''
@@ -190,7 +132,5 @@ grep -qxF -- "$secret" <<<"$names" || fail "the secret $secret is not in the lis
 finished=1
 
 say "checked: $title on $source_repo has read_only=true, $target has the secret $secret"
-say 'to undo it:'
-printf '  gh api -X DELETE repos/%s/keys/%s\n' "$source_repo" "$key_id"
-printf '  gh secret delete %s --app actions --repo %s\n' "$secret" "$target"
-[[ -z $bao ]] || printf '  remove the OpenBao item %s with all its versions\n' "$bao"
+say "to undo it: gh api -X DELETE repos/$source_repo/keys/$key_id"
+say "       and: gh secret delete $secret --app actions --repo $target"
