@@ -18,7 +18,7 @@ tool, whatever their layout (a matrix of scanners or one step per scanner):
     the same logical line or one of the next two;
   - govulncheck is installed only as the pinned module@version, and gitleaks, gosec and osv-scanner are never built
     from source (go install, go run or a module@version of theirs);
-  - when gitleaks is required, a run block has a redacted scan line: gitleaks git, dir or detect with --redact;
+  - when gitleaks is required, a run block has a redacted scan line: every gitleaks git, dir or detect line passes --redact (bare or =100), and there is one;
   - a run block that fetches a scanner asset starts with `set -euo pipefail`, refuses any machine but x86_64 before
     the fetch, extracts with `tar ... -- MEMBER` and makes its temporary directories under RUNNER_TEMP.
 
@@ -156,7 +156,10 @@ function check(t, line,    s, u, m, i, found, is_gh_dl, is_dl_ctx, arch_exit) {
     err(line, "gitleaks, gosec and osv-scanner must not be built with go install or go run")
 
   if (!in_run) return
-  if (t ~ /gitleaks"?[ \t]+(git|dir|detect)[ \t]/ && t ~ /[ \t]--redact([ \t=]|$)/) scanned = 1
+  if (t ~ /(^|[;&|(!][ \t]*|(^|[ \t])(if|then)[ \t]+)("?[^ \t"]*\/)?gitleaks"?[ \t]+(git|dir|detect)([ \t]|$)/) {
+    if (t ~ /[ \t]--redact(=100)?([ \t;&|)]|$)/ && t !~ /[ \t]--redact=([0-9]|[0-9][0-9])([^0-9]|$)/) scanned = 1
+    else err(line, "every gitleaks scan must pass --redact (bare or =100)")
+  }
   if (t ~ /(^|[ \t;&|(])set[ \t]+([^;|&]*[ \t])?(\+[a-zA-Z]*[eu]|\+o[ \t]+(errexit|nounset|pipefail))/) {
     strict = 0; strict_dropped = line
   }
