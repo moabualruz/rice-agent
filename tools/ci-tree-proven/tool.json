@@ -1,0 +1,42 @@
+{
+  "schema": "tool/v1",
+  "name": "ci-tree-proven",
+  "summary": "Use when a push to main repeats CI that its merged pull request already passed",
+  "intents": [
+    "skip ci on main for a tested tree",
+    "reuse pull request ci on main",
+    "same tree hash already green",
+    "avoid duplicate ci after merge"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "ci-tree-proven",
+  "language": "bash",
+  "side_effects": "remote-read",
+  "dry_run": "--dry-run",
+  "exit_codes": {
+    "0": "answered: proven=true or proven=false",
+    "2": "usage error"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "gh",
+    "jq"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "pr-flow",
+      "reason": "pr-flow polls, watches and lands pull requests; ci-tree-proven decides inside a push workflow whether the pushed tree already passed the same workflow in full"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-22",
+    "builder": "claude-opus-5-6",
+    "task": "rice-kb:.scratch/rice-ci-v1/issues/skip-main-ci-of-a-proven-tree.md"
+  }
+}
