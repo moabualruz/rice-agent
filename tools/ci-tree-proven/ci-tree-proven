@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# ci-tree-proven: decides inside a workflow run on main whether the merged pull request already ran the same workflow,
+# in full and green, on exactly this tree. Every doubt answers false, so the caller runs everything.
+# Bash 3.2 compatible. The $ in the jq filters is one of jq, so single quotes are meant.
+# shellcheck disable=SC2016
+set -euo pipefail
+
+PROG="ci-tree-proven"
+
+usage() {
+  cat <<'USAGE'
+Usage: ci-tree-proven --workflow FILE --proof JOB/STEP [--branch NAME] [--dry-run]
+
+Print proven=true when the run of this push to main would repeat what its merged pull request passed,
+and proven=false otherwise. Append the line to GITHUB_OUTPUT and let the heavy jobs run unless it is
+true. The reason goes to stderr. Any doubt, missing data or API error is false, with exit code 0.
+
+True needs all of this:
+  - the first attempt of a push to the branch that adds exactly one commit (a rerun runs everything)
+  - one merged pull request of this repository made that commit, and its head has the same git tree,
+    which includes the workflow files
+  - the head contains the commit before the push, so its run tested this tree and not another merge
+  - the newest pull_request run of the workflow on that head is complete and green, and every job of
+    it succeeded; a skipped job counts as not run
+  - the step STEP of the job JOB succeeded in it. The workflow runs that step only when nothing was
+    left out, so a run that tested only the affected packages is no proof
+
+The caller keeps its required check: it reports success for skipped heavy jobs only when the answer
+was true. Call it only from a workflow without tags, releases or deployments, and give its job the
+permissions actions: read, contents: read and pull-requests: read.
+
+Options:
+  --workflow FILE   file name of this workflow, for example ci.yml
+  --proof JOB/STEP  step that proves a full run, for example "ci/Everything was tested"
+  --branch NAME     branch of the pushes (default main)
+  --dry-run         same as without it: the tool only reads
+
+Environment: GH_TOKEN and the GITHUB_ variables of a run (EVENT_NAME, REF, SHA, REPOSITORY,
+RUN_ATTEMPT, EVENT_PATH).
+
+Exit codes:
+  0  answered, true or false
+  2  usage error
+
+Example:
+  ci-tree-proven --workflow ci.yml --proof "ci/Everything was tested" >> "$GITHUB_OUTPUT"
+USAGE
+}
+
+usage_error() {
+  printf '%s: %s\n' "$PROG" "$1" >&2
+  printf "Run '%s --help' for usage.\n" "$PROG" >&2
+  exit 2
+}
+
+workflow='' proof='' branch=main
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h | --help) usage; exit 0 ;;
+    --workflow | --proof | --branch)
+      [ "$#" -ge 2 ] || usage_error "$1 needs a value"
+      case "$1" in --workflow) workflow="$2" ;; --proof) proof="$2" ;; --branch) branch="$2" ;; esac
+      shift 2 ;;
+    --dry-run) shift ;;
+    *) usage_error "unknown argument: $1" ;;
+  esac
+done
+[[ "$workflow" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || usage_error "--workflow must be the file name of a workflow"
+[[ "$proof" == ?*/?* ]] || usage_error "--proof must be JOB/STEP"
+[ -n "$branch" ] || usage_error "--branch must not be empty"
+
+no() {
+  printf '%s: run everything: %s\n' "$PROG" "$1" >&2
+  echo proven=false
+  exit 0
+}
+# read_api PATH FILTER: the answer of the API through jq; fails on an API error, on no JSON and on a false filter.
+read_api() {
+  local body
+  body="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/$1" 2>/dev/null)" || return 1
+  [ -n "$body" ] || return 1
+  jq -er "${jq_args[@]}" "$2" <<<"$body" 2>/dev/null
+}
+sha_re='^[0-9a-f]{40}$'
+
+for tool in gh jq; do command -v "$tool" >/dev/null 2>&1 || no "$tool is not installed"; done
+for name in GITHUB_EVENT_NAME GITHUB_REF GITHUB_SHA GITHUB_REPOSITORY GITHUB_RUN_ATTEMPT GITHUB_EVENT_PATH; do
+  [ -n "${!name:-}" ] || no "$name is not set"
+done
+[ "$GITHUB_EVENT_NAME" = push ] || no "the event is $GITHUB_EVENT_NAME, not push"
+[ "$GITHUB_REF" = "refs/heads/$branch" ] || no "the ref is not $branch"
+[ "$GITHUB_RUN_ATTEMPT" = 1 ] || no "this is a rerun"
+[[ "$GITHUB_SHA" =~ $sha_re ]] || no "the commit is not a full SHA"
+
+jq_args=(--arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch"
+  --arg path ".github/workflows/$workflow" --arg job "${proof%%/*}" --arg step "${proof#*/}")
+
+before="$(jq -er "${jq_args[@]}" 'select(.after == $sha and .forced == false) | .before' "$GITHUB_EVENT_PATH" 2>/dev/null)" ||
+  no "the push event cannot be read or was forced"
+[[ "$before" =~ $sha_re ]] || no "the push names no commit before it"
+tree="$(read_api "git/commits/$GITHUB_SHA" "select(.parents | length == 1) | select(.parents[0].sha == \"$before\") | .tree.sha")" ||
+  no "the push is not one commit on top of the commit before it"
+[[ "$tree" =~ $sha_re ]] || no "the tree of the commit is unknown"
+
+head="$(read_api "commits/$GITHUB_SHA/pulls?per_page=100" '
+  [.[] | select(.merge_commit_sha == $sha and .merged_at != null and .base.ref == $branch
+    and .base.repo.full_name == $repo and .head.repo.full_name == $repo)]
+  | select(length == 1) | .[0].head.sha')" || no "not exactly one merged pull request of this repository made this commit"
+[[ "$head" =~ $sha_re ]] || no "the head of the pull request is unknown"
+head_tree="$(read_api "git/commits/$head" .tree.sha)" || no "the head of the pull request cannot be read"
+[ "$head_tree" = "$tree" ] || no "the pull request tested another tree"
+read_api "compare/$before...$head" 'select(.behind_by == 0 and .merge_base_commit.sha == "'"$before"'") | "yes"' >/dev/null ||
+  no "the head of the pull request did not contain main as it was before the merge"
+
+run="$(read_api "actions/workflows/$workflow/runs?head_sha=$head&event=pull_request&per_page=100" '
+  select(.total_count == (.workflow_runs | length)) | .workflow_runs | max_by(.run_number)
+  | select(.status == "completed" and .conclusion == "success" and .event == "pull_request" and .path == $path
+      and .head_repository.full_name == $repo and .head_sha == "'"$head"'")
+  | "\(.id)/attempts/\(.run_attempt)"')" || no "the newest run of $workflow on the pull request is not green"
+[[ "$run" =~ ^[0-9]+/attempts/[0-9]+$ ]] || no "the run of the pull request is unknown"
+# After "rerun failed jobs" an attempt lists only the jobs that ran again, so filter=all would mix attempts and one
+# attempt can lack the proof. Only a first attempt shows every job of the run.
+[ "${run##*/}" = 1 ] || no "the green run of the pull request is a rerun"
+read_api "actions/runs/$run/jobs?per_page=100" '
+  select(.total_count == (.jobs | length) and .total_count > 0)
+  | select(all(.jobs[]; .status == "completed" and .conclusion == "success"))
+  | [.jobs[] | select(.name == $job) | .steps[] | select(.name == $step)]
+  | select(length == 1 and .[0].conclusion == "success") | "yes"' >/dev/null ||
+  no "the run of the pull request left out a job or a part of the tests"
+
+printf '%s: %s has the tree of %s, which passed %s in run %s\n' "$PROG" "$GITHUB_SHA" "$head" "$workflow" "${run%%/*}" >&2
+echo proven=true
