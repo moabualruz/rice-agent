@@ -257,8 +257,13 @@ IMAGE_MSG='scanner container image must be pinned by @sha256 digest'
 plant arch-guard-echo-only matrix ci.yml 's|\{ echo "the gitleaks asset[^}]*; exit 1; \}|echo "would exit 1"|' "$ARCH"
 plant arch-overwritten matrix security.yml 's|(arch=\$\(uname -m\))|$1\n            arch=x86_64|' "$ARCH"
 plant strict-mode-dropped matrix security.yml 's|(set -euo pipefail)|$1\n          set +e|' "$STRICT_DROP"
+plant strict-mode-dropped-errexit matrix security.yml 's|(set -euo pipefail)|$1\n          set +o errexit|' "$STRICT_DROP"
+plant strict-mode-dropped-nounset matrix security.yml 's|(set -euo pipefail)|$1\n          set +o nounset|' "$STRICT_DROP"
+plant apostrophe-before-comment-sha matrix ci.yml "s|$GL_SHA \"\\\$tools/gitleaks.tar.gz\"|\"\\\$tools/gitleaks.tar.gz\"\n          echo it's ok # $GL_SHA|" "gitleaks asset $PIN"
+plant two-apostrophes-comment-sha matrix ci.yml "s|$GL_SHA \"\\\$tools/gitleaks.tar.gz\"|\"\\\$tools/gitleaks.tar.gz\"\n          echo it's ok # don't $GL_SHA|" "gitleaks asset $PIN"
 plant unpinned-scanner-image matrix ci.yml 's|(shell: bash)|$1\n        env:\n          X: 1\n      - name: Container\n        image: ghcr.io/gitleaks/gitleaks:latest\n        shell: bash|' "$IMAGE_MSG"
 control pinned-scanner-image matrix ci.yml "s|(shell: bash)|\$1\n        env:\n          X: 1\n      - name: Container\n        image: ghcr.io/gitleaks/gitleaks\@sha256:$GL_SHA\n        shell: bash|"
+control valid-sha-with-apostrophe-comment matrix security.yml "s/(sha256: $GOSEC_SHA)/\$1 # it's pinned/"
 
 # Usage.
 OUT="$("$SH" "$TOOL" 2>&1)"; RC=$?
