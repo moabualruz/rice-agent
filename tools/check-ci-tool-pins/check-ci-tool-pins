@@ -68,11 +68,17 @@ read -r -d '' program <<'AWK'
 function err(line, msg) { printf "check-ci-tool-pins: %s:%d: %s\n", file, line, msg; bad = 1 }
 
 # Strip an unquoted trailing YAML/shell comment introduced by whitespace (or at column 1).
-function strip_comment(s,    i, len, c, sq, dq, prev) {
+function strip_comment(s,    i, len, c, nxt, sq, dq, prev) {
   len = length(s); sq = 0; dq = 0; prev = ""
   for (i = 1; i <= len; i++) {
     c = substr(s, i, 1)
-    if (c == "'" && !dq) sq = !sq
+    nxt = (i < len ? substr(s, i + 1, 1) : "")
+    if (!sq && !dq && c == "\\") { i++; prev = ""; continue }
+    else if (c == "'" && !dq) {
+      # Leave apostrophes inside words (e.g. it's, don't) alone so they do not hide a trailing comment.
+      if (!sq && prev ~ /[A-Za-z]/ && nxt ~ /[A-Za-z]/) { prev = c; continue }
+      sq = !sq
+    }
     else if (c == "\"" && !sq) dq = !dq
     else if (dq && c == "\\") { i++; prev = ""; continue }
     else if (c == "#" && !sq && !dq && (i == 1 || prev == " " || prev == "\t")) {
@@ -149,7 +155,7 @@ function check(t, line,    s, u, m, i, found, is_gh_dl, is_dl_ctx, arch_exit) {
     err(line, "gitleaks, gosec and osv-scanner must not be built with go install or go run")
 
   if (!in_run) return
-  if (t ~ /(^|[ \t;&|(])set[ \t]+([^;|&]*[ \t])?(\+[a-zA-Z]*[eu]|\+o[ \t]+pipefail)/) {
+  if (t ~ /(^|[ \t;&|(])set[ \t]+([^;|&]*[ \t])?(\+[a-zA-Z]*[eu]|\+o[ \t]+(errexit|nounset|pipefail))/) {
     strict = 0; strict_dropped = line
   }
   if (t ~ /^arch="?\$\(uname -m\)"?$/) arch_var = 1
