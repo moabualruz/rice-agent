@@ -16,14 +16,17 @@ and proven=false otherwise. Append the line to GITHUB_OUTPUT and let the heavy j
 true. The reason goes to stderr. Any doubt, missing data or API error is false, with exit code 0.
 
 True needs all of this:
-  - the first attempt of a push to the branch that adds exactly one commit (a rerun runs everything)
+  - the first attempt of a push to the branch that adds one commit, squashed or a merge, on top
+    of the commit before it (a rerun runs everything)
   - one merged pull request of this repository made that commit, and its head has the same git tree,
     which includes the workflow files
-  - the head contains the commit before the push, so its run tested this tree and not another merge
+  - the head contains the commit before the push
   - the newest pull_request run of the workflow on that head is complete and green, and every job of
     it succeeded; a skipped job counts as not run
-  - the step STEP of the job JOB succeeded in it. The workflow runs that step only when nothing was
-    left out, so a run that tested only the affected packages is no proof
+  - the step named "STEP TREE" of the job JOB succeeded in it, where TREE is the git tree of the push.
+    The workflow puts the tree of its own checkout into that name, because a pull_request run tests a
+    merge commit and not the head, and runs the step only when nothing was left out. A run on another
+    base, or of the affected packages only, is no proof
 
 The caller keeps its required check: it reports success for skipped heavy jobs only when the answer
 was true. Call it only from a workflow without tags, releases or deployments, and give its job the
@@ -31,7 +34,7 @@ permissions actions: read, contents: read and pull-requests: read.
 
 Options:
   --workflow FILE   file name of this workflow, for example ci.yml
-  --proof JOB/STEP  step that proves a full run, for example "ci/Everything was tested"
+  --proof JOB/STEP  step that proves a full run, without the tree that ends its name
   --branch NAME     branch of the pushes (default main)
   --dry-run         same as without it: the tool only reads
 
@@ -43,7 +46,12 @@ Exit codes:
   2  usage error
 
 Example:
-  ci-tree-proven --workflow ci.yml --proof "ci/Everything was tested" >> "$GITHUB_OUTPUT"
+  ci-tree-proven --workflow ci.yml --proof "ci/Everything was tested in tree" >> "$GITHUB_OUTPUT"
+
+  The proof in that workflow, with tree=$(git rev-parse 'HEAD^{tree}') as an output of the first job:
+    - name: Everything was tested in tree ${{ needs.changes.outputs.tree }}
+      if: needs.changes.outputs.all == 'true'
+      run: "true"
 USAGE
 }
 
@@ -98,11 +106,12 @@ jq_args=(--arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg branch "$
 before="$(jq -er "${jq_args[@]}" 'select(.after == $sha and .forced == false) | .before' "$GITHUB_EVENT_PATH" 2>/dev/null)" ||
   no "the push event cannot be read or was forced"
 [[ "$before" =~ $sha_re ]] || no "the push names no commit before it"
-tree="$(read_api "git/commits/$GITHUB_SHA" "select(.parents | length == 1) | select(.parents[0].sha == \"$before\") | .tree.sha")" ||
-  no "the push is not one commit on top of the commit before it"
+tree="$(read_api "git/commits/$GITHUB_SHA" "select(.parents[0].sha == \"$before\") | .tree.sha")" ||
+  no "the push is not one squashed or merge commit on top of the commit before it"
 [[ "$tree" =~ $sha_re ]] || no "the tree of the commit is unknown"
 
 head="$(read_api "commits/$GITHUB_SHA/pulls?per_page=100" '
+  select(length < 100) |
   [.[] | select(.merge_commit_sha == $sha and .merged_at != null and .base.ref == $branch
     and .base.repo.full_name == $repo and .head.repo.full_name == $repo)]
   | select(length == 1) | .[0].head.sha')" || no "not exactly one merged pull request of this repository made this commit"
@@ -124,9 +133,9 @@ run="$(read_api "actions/workflows/$workflow/runs?head_sha=$head&event=pull_requ
 read_api "actions/runs/$run/jobs?per_page=100" '
   select(.total_count == (.jobs | length) and .total_count > 0)
   | select(all(.jobs[]; .status == "completed" and .conclusion == "success"))
-  | [.jobs[] | select(.name == $job) | .steps[] | select(.name == $step)]
+  | [.jobs[] | select(.name == $job) | .steps[] | select(.name == $step + " '"$tree"'")]
   | select(length == 1 and .[0].conclusion == "success") | "yes"' >/dev/null ||
-  no "the run of the pull request left out a job or a part of the tests"
+  no "the run of the pull request left out a job or a part of the tests, or tested another tree"
 
 printf '%s: %s has the tree of %s, which passed %s in run %s\n' "$PROG" "$GITHUB_SHA" "$head" "$workflow" "${run%%/*}" >&2
 echo proven=true

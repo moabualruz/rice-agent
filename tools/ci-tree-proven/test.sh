@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Tests for ci-tree-proven. Run: bash test.sh. A gh stand-in serves JSON files, so no case reaches GitHub.
-# One good case answers true. Every other case changes one fact of it and must answer false with its reason.
+# The good cases answer true. Every other case changes one fact and must answer false with its reason.
+# The $ in the jq filters is one of jq, so single quotes are meant.
+# shellcheck disable=SC2016
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -39,7 +41,7 @@ echo "{\"tree\":{\"sha\":\"$T\"}}" >"$g/head"
 echo "[{\"merge_commit_sha\":\"$S\",\"merged_at\":\"2026-12-22T00:00:00Z\",\"base\":{\"ref\":\"main\",\"repo\":{\"full_name\":\"$R\"}},\"head\":{\"sha\":\"$H\",\"repo\":{\"full_name\":\"$R\"}}}]" >"$g/pulls"
 echo "{\"behind_by\":0,\"merge_base_commit\":{\"sha\":\"$B\"}}" >"$g/compare"
 echo "{\"total_count\":1,\"workflow_runs\":[{\"id\":77,\"run_number\":5,\"run_attempt\":1,\"status\":\"completed\",\"conclusion\":\"success\",\"event\":\"pull_request\",\"path\":\".github/workflows/ci.yml\",\"head_sha\":\"$H\",\"head_repository\":{\"full_name\":\"$R\"}}]}" >"$g/runs"
-echo '{"total_count":2,"jobs":[{"name":"test (a/b)","status":"completed","conclusion":"success","steps":[]},{"name":"ci","status":"completed","conclusion":"success","steps":[{"name":"verdict","conclusion":"success"},{"name":"Everything was tested","conclusion":"success"}]}]}' >"$g/jobs"
+echo "{\"total_count\":2,\"jobs\":[{\"name\":\"test (a/b)\",\"status\":\"completed\",\"conclusion\":\"success\",\"steps\":[]},{\"name\":\"ci\",\"status\":\"completed\",\"conclusion\":\"success\",\"steps\":[{\"name\":\"verdict\",\"conclusion\":\"success\"},{\"name\":\"Everything was tested in tree $T\",\"conclusion\":\"success\"}]}]}" >"$g/jobs"
 
 # answer WANT NAME REASON [VAR=VALUE...]: runs the tool on $tmp/api; stdout must be exactly the one line.
 answer() {
@@ -47,7 +49,7 @@ answer() {
   shift 3
   env PATH="$tmp/bin:$PATH" API="$tmp/api" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_SHA="$S" \
     GITHUB_REPOSITORY="$R" GITHUB_RUN_ATTEMPT=1 GITHUB_EVENT_PATH="$tmp/api/event" "$@" \
-    "$BASH" "$entry" --workflow ci.yml --proof "ci/Everything was tested" >"$tmp/out" 2>"$tmp/err" || rc=$?
+    "$BASH" "$entry" --workflow ci.yml --proof "ci/Everything was tested in tree" >"$tmp/out" 2>"$tmp/err" || rc=$?
   if [ "$rc" -eq 0 ] && [ "$(cat "$tmp/out")" = "proven=$want" ] && grep -qF -e "$reason" "$tmp/err"; then
     pass "$name"
   else
@@ -78,11 +80,13 @@ answer false "no gh" "gh is not installed" PATH="$tmp/nogh"
 change event '.forced = true' "forced" "a forced push"
 change event ".after = \"$O\"" "the push event" "an event of another commit"
 change event '.before = "0000"' "names no commit" "no commit before the push"
-change event ".before = \"$O\"" "not one commit" "a push of several commits"
-change commit ".parents += [{sha: \"$O\"}]" "not one commit" "a merge commit"
-change commit 'del(.tree)' "not one commit" "a commit without a tree"
+change event ".before = \"$O\"" "not one squashed" "a push of several commits"
+change commit ".parents |= [{sha: \"$O\"}] + ." "not one squashed" "a merge commit whose first parent is not main"
+reset; jq -c ".parents += [{sha: \"$H\"}]" "$tmp/good/commit" >"$tmp/api/commit"; answer true "a merge commit of the pull request" "passed ci.yml"
+change commit 'del(.tree)' "not one squashed" "a commit without a tree"
 change pulls '[]' "one merged pull request" "a direct push"
 change pulls '. + .' "one merged pull request" "two pull requests"
+change pulls '[range(100) as $i | .[0] | if $i > 0 then .merge_commit_sha = "x" else . end]' "one merged pull request" "a full page of pull requests"
 change pulls ".[0].merge_commit_sha = \"$O\"" "one merged pull request" "a pull request merged as another commit"
 change pulls '.[0].merged_at = null' "one merged pull request" "a pull request that is not merged"
 change pulls '.[0].base.ref = "release"' "one merged pull request" "a pull request into another branch"
@@ -110,6 +114,8 @@ change jobs '.total_count = 3' "left out" "an incomplete list of jobs"
 change jobs '{total_count: 0, jobs: []}' "left out" "no jobs"
 change jobs '.jobs[1].steps[1].conclusion = "skipped"' "left out" "a run of the affected packages only"
 change jobs 'del(.jobs[1].steps[1])' "left out" "no proof step"
+change jobs ".jobs[1].steps[1].name = \"Everything was tested in tree $O\"" "another tree" "a run on another base, which tested another merge"
+change jobs '.jobs[1].steps[1].name = "Everything was tested in tree"' "left out" "a proof without a tree"
 change jobs '.jobs[1].name = "other"' "left out" "the proof step in another job"
 
 for f in commit head pulls compare runs jobs; do
