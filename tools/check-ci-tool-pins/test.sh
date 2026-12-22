@@ -220,6 +220,10 @@ plant gitleaks-tar-without-separator matrix ci.yml 's/-C "\$tools" -- gitleaks/-
 # A scanner the repository requires is gone.
 plant osv-removed matrix security.yml 's/ *- scanner: osv-scanner\n(?: *(?:url|sha256): [^\n]*\n)*//' 'osv-scanner is required but no workflow fetches its pinned asset'
 plant govulncheck-removed inline sast.yml 's/^ *GOBIN="\$tools" go install golang.org[^\n]*\n//m' 'govulncheck is required but no workflow fetches its pinned module'
+SCAN='no run block scans with it and --redact'
+plant gitleaks-scan-removed matrix ci.yml 's/^ *"\$tools\/gitleaks" git --no-banner --redact\n//m' "$SCAN"
+plant gitleaks-scan-unredacted matrix ci.yml 's/(git --no-banner) --redact/$1/' "$SCAN"
+plant gitleaks-scan-commented matrix ci.yml 's/^( *)("\$tools\/gitleaks" git )/$1# $2/m' "$SCAN"
 
 # control NAME LAYOUT FILE PERL [REQUIRE]: a valid variation must still pass.
 control() {
