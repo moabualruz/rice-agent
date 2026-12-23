@@ -16,10 +16,14 @@ if [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then
   cat <<'EOF'
 Usage: npm-audit DIR...
 
-Ask the public npm registry for the known vulnerabilities of the package-lock.json in each DIR and print a report. Names of
-first-party packages are not sent. Exceptions are the entries of DIR/osv-scanner.toml: id, ignoreUntil and reason.
+Ask the public npm registry for the known vulnerabilities of the package-lock.json in each DIR and print a report. It gets no
+names of linked and workspace packages and of the scopes in PRIVATE_SCOPES. Exceptions are the entries of
+DIR/osv-scanner.toml: id, ignoreUntil and reason.
 
-Environment: GITHUB_STEP_SUMMARY gets the reports too, FINDINGS_FILE gets the findings, one per line.
+Environment:
+  PRIVATE_SCOPES        your own npm scopes, separated by spaces (default: @moabualruz)
+  GITHUB_STEP_SUMMARY   gets the reports too
+  FINDINGS_FILE         gets the findings, one per line
 
 Exit codes: 0 every audit finished, also with findings, 1 an audit says nothing about the packages, 2 usage error
 EOF
@@ -29,6 +33,10 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 today="$(date -u +%F)"
+read -r -a scopes <<< "${PRIVATE_SCOPES-@moabualruz}"
+for scope in ${scopes[@]+"${scopes[@]}"}; do
+  [[ "$scope" =~ ^@[a-zA-Z0-9._~-]+$ ]] || { echo "npm-audit: PRIVATE_SCOPES: $scope is not a scope such as @name" >&2; exit 2; }
+done
 
 ask() { # LOCK-DIR: total and problem of the audit; the answer is in report.json
   local status=0 known
@@ -58,7 +66,7 @@ for dir in "$@"; do
   rm -rf -- "$copy"
   mkdir "$copy"
   jq '{name: "audit", version: "0.0.0"} + del(.name, .version)' "$dir/package.json" > "$copy/package.json"
-  jq 'del(.name) | del(.packages[""].name) | .packages |= with_entries(if .key != "" and (.value.link == true or (.key | (contains("node_modules/") | not) or test("(^|/)node_modules/@moabualruz/[^/]+$")))
+  jq --arg scopes "${scopes[*]-}" '($scopes | split(" ")) as $own | del(.name) | del(.packages[""].name) | .packages |= with_entries(if .key != "" and (.value.link == true or (.key | (contains("node_modules/") | not) or (split("node_modules/") | last | split("/") | first as $scope | length > 1 and ($own | index($scope) != null))))
       then .value |= del(.version, .dependencies, .devDependencies, .optionalDependencies, .peerDependencies, .peerDependenciesMeta) else . end)' \
     "$dir/package-lock.json" > "$copy/package-lock.json"
   if [ -n "$control" ]; then problem="$control"; else ask "$copy"; fi

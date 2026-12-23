@@ -90,5 +90,13 @@ check public-packages-stay-complete '{"version":"1.0.0","dependencies":{"schedul
 # npm asks about a package with a version, and about one that depends on a finding.
 check private-packages-give-no-reason-to-ask '' "$(jq -r '.packages | to_entries[] | select((.key | test("^[.][.]/|^packages/|@moabualruz/[^/]+$")) and (.value | has("version") or any(keys[]; test("ependencies")))) | .key' "$tmp/package-lock.json")"
 check project-name-stays-here 'audit ' "$(jq -r .name "$tmp/package.json") $(jq -r '.name // .packages[""].name // ""' "$tmp/package-lock.json")"
+# Another owner names their own scopes.
+versions() { jq -r '[.packages | to_entries[] | select(.value | has("version")) | .key | select(test("@"))] | join(" ")' "$tmp/package-lock.json"; }
+jq '.packages += {"node_modules/@acme/a": {version: "1.0.0"}, "node_modules/x/node_modules/@acme/b": {version: "1.0.0"}, "node_modules/@acme-public/c": {version: "1.0.0"}}' "$tmp/app/package-lock.json" > "$tmp/more"
+cat "$tmp/more" > "$tmp/app/package-lock.json"
+export PRIVATE_SCOPES='@acme @moabualruz'
+audit 0 "$(answer)" >/dev/null; check named-scopes-stay-here 'node_modules/@acme-public/c' "$(versions)"
+PRIVATE_SCOPES=acme; got=0; bash "$tool" "$tmp/app" >/dev/null 2>&1 || got=$?; check no-scope 2 "$got"
+unset PRIVATE_SCOPES
 got=0; bash "$tool" >/dev/null 2>&1 || got=$?; check no-directory 2 "$got"
 exit "$fail"
