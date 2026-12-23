@@ -1,0 +1,48 @@
+{
+  "schema": "tool/v1",
+  "name": "ci-deploy-key",
+  "summary": "Use when a repository's CI needs read-only access to another private repository",
+  "intents": [
+    "read-only deploy key for ci",
+    "create github deploy key and actions secret",
+    "give ci access to a private repository",
+    "store deploy key as actions secret"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "ci-deploy-key",
+  "language": "bash",
+  "side_effects": "remote-write",
+  "dry_run": "--dry-run",
+  "exit_codes": {
+    "0": "done, or the plan was printed",
+    "1": "refused or failed; the deploy key was removed again or is named",
+    "2": "usage error",
+    "129": "HUP received",
+    "130": "INT received",
+    "131": "QUIT received",
+    "141": "the reader of the output went away; the deploy key was removed again or is named",
+    "143": "TERM received"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "gh",
+    "ssh-keygen"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "check-ci-tool-pins",
+      "reason": "check-ci-tool-pins reads workflow files for pinned scanners; ci-deploy-key creates a deploy key and an Actions secret on GitHub"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-22",
+    "builder": "claude-opus-5-6",
+    "task": "rice-kb:.scratch/empty-gates-20261222/issues/03-rice-observe.md"
+  }
+}
