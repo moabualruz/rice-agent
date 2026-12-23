@@ -1,0 +1,43 @@
+{
+  "schema": "tool/v1",
+  "name": "security-issue",
+  "summary": "Use when findings of a scheduled scan must stay visible without a red run.",
+  "intents": [
+    "one open issue for security findings",
+    "open or close the security issue",
+    "report scan findings on github"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "security-issue",
+  "language": "bash",
+  "side_effects": "remote-write",
+  "exit_codes": {
+    "0": "the issue is up to date",
+    "1": "GitHub refused or a variable is missing",
+    "2": "usage error"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "gh >= 2.40",
+    "jq >= 1.7"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "security-findings",
+      "reason": "publishes the list that security-findings makes"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-23",
+    "builder": "claude-opus-5-6",
+    "task": "rice-kb:.scratch/rice-ci-v1/issues/ledger-rice-b-claude.md",
+    "promoted_from": "scripts/security-issue.sh"
+  },
+  "dry_run": "--dry-run"
+}

@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Canonical home: rice-agent tools/security-issue. Repositories vendor this file unchanged.
+#
+# Keeps one open issue with what the security scan of main found. A finding turns no run red, so the issue is where it shows.
+# It opens with the first finding, changes when the list does, and closes when a complete scan finds nothing. A scan that did
+# not finish says nothing about the code: it closes nothing and removes nothing from the list.
+# Env: COMPLETE (true when every scanner finished), FINDINGS (one per line), COUNT (its lines, so that a lost list does not look
+# like a clean scan), RUN_URL, GITHUB_REPOSITORY and, for gh, GH_TOKEN.
+set -euo pipefail
+case "$#/${1:-}" in
+  0/) dry='' ;;
+  1/--dry-run) dry=1 ;;
+  1/-h | 1/--help)
+    cat <<'EOF'
+Usage: security-issue [--dry-run]
+
+Keep one open GitHub issue with what the security scan of the default branch found. It opens with the first finding, changes
+when the list does and closes when a complete scan finds nothing. A scan that did not finish closes nothing.
+
+  --dry-run   print the change instead of making it; the open issues are still read
+
+Environment: COMPLETE, FINDINGS and COUNT (the outputs of security-findings), RUN_URL, GITHUB_REPOSITORY and, for gh, GH_TOKEN.
+
+Exit codes: 0 the issue is up to date, 1 GitHub refused or a variable is missing, 2 usage error
+EOF
+    exit 0
+    ;;
+  *) echo 'usage: security-issue [--dry-run]' >&2; exit 2 ;;
+esac
+: "${RUN_URL:?}" "${GITHUB_REPOSITORY:?}"
+change() { # what gh issue does, with its arguments
+  if [ -n "$dry" ]; then echo "security-issue: would $1 the issue"; else gh issue "$@"; fi
+}
+title='Security scan of main'
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 500 --json number,title,body > "$tmp/issues"
+open="$(jq -r --arg title "$title" '[.[] | select(.title == $title).number] | min // empty' "$tmp/issues")"
+
+arrived="$(printf '%s\n' "${FINDINGS:-}" | awk 'NF { n++ } END { print n + 0 }')"
+if [ "${COMPLETE:-}" != true ] || [ "${COUNT:-}" != "$arrived" ]; then
+  text="The scan did not finish or its list was lost, so it says nothing about the code: $RUN_URL"
+  if [ -n "$open" ]; then change comment "$open" --repo "$GITHUB_REPOSITORY" --body "$text"
+  else change create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$text"; fi
+  exit 0
+fi
+printf '%s\n' "${FINDINGS:-}" | tr -d '\r`' | sed '/^[[:space:]]*$/d' | LC_ALL=C sort -u > "$tmp/new"
+if [ ! -s "$tmp/new" ]; then
+  [ -n "$open" ] || { echo 'security-issue: nothing found'; exit 0; }
+  change close "$open" --repo "$GITHUB_REPOSITORY" --comment "A complete scan found nothing: $RUN_URL"
+  exit 0
+fi
+# GitHub takes 65536 characters.
+{
+  printf 'Findings of the last complete scan that changed this list: %s\n\n```text\n' "$RUN_URL"
+  awk '{ size += length($0) + 1; if (size > 50000) { print "and more, see the run"; exit } print }' "$tmp/new"
+  printf '```\n\nAn exception names one advisory with a reason and an end date.\n'
+} > "$tmp/body"
+if [ -z "$open" ]; then
+  change create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$tmp/body"
+  exit 0
+fi
+# shellcheck disable=SC2016 # the backticks are text
+list() { tr -d '\r' < "$1" | sed -n '/^```text$/,/^```$/p' | sed '/^```/d' | LC_ALL=C sort; }
+jq -r --argjson number "$open" '.[] | select(.number == $number).body' "$tmp/issues" > "$tmp/old-body"
+list "$tmp/old-body" > "$tmp/old"
+list "$tmp/body" > "$tmp/now"
+if cmp -s "$tmp/old" "$tmp/now"; then echo "security-issue: #$open already says this"; exit 0; fi
+change edit "$open" --repo "$GITHUB_REPOSITORY" --body-file "$tmp/body"
+{
+  printf 'The list changed: %s\n\n```diff\n' "$RUN_URL"
+  { LC_ALL=C comm -13 "$tmp/old" "$tmp/now" | sed 's/^/+ /'; LC_ALL=C comm -23 "$tmp/old" "$tmp/now" | sed 's/^/- /'; } | sed -n 1,200p
+  printf '```\n'
+} > "$tmp/change"
+change comment "$open" --repo "$GITHUB_REPOSITORY" --body-file "$tmp/change"

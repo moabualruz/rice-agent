@@ -1,0 +1,42 @@
+{
+  "schema": "tool/v1",
+  "name": "npm-audit",
+  "summary": "Use when CI asks for npm vulnerabilities without sending private names.",
+  "intents": [
+    "npm audit in ci",
+    "known vulnerabilities of a package-lock",
+    "audit a lockfile behind a registry proxy"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "npm-audit",
+  "language": "bash",
+  "side_effects": "remote-read",
+  "exit_codes": {
+    "0": "every audit finished, also with findings",
+    "1": "an audit says nothing about the packages",
+    "2": "usage error"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "npm >= 10",
+    "jq >= 1.7"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "security-findings",
+      "reason": "asks the registry about one lockfile; security-findings joins reports"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-23",
+    "builder": "claude-opus-5-6",
+    "task": "rice-kb:.scratch/rice-ci-v1/issues/ledger-rice-b-claude.md",
+    "promoted_from": "scripts/npm-audit.sh"
+  }
+}

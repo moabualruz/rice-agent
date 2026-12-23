@@ -1,0 +1,49 @@
+{
+  "schema": "tool/v1",
+  "name": "security-findings",
+  "summary": "Use when a CI security scan needs one findings list, not three reports.",
+  "intents": [
+    "combine govulncheck gosec and npm audit reports",
+    "security findings as step outputs",
+    "list what the security scan found"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "security-findings",
+  "language": "bash",
+  "side_effects": "read",
+  "exit_codes": {
+    "0": "output printed, also when the scan is not complete",
+    "1": "a report could not be processed",
+    "2": "usage error"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "awk"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "security-issue",
+      "reason": "makes the list; security-issue publishes it"
+    },
+    {
+      "tool": "npm-audit",
+      "reason": "reads the report that npm-audit writes"
+    },
+    {
+      "tool": "check-ci-tool-pins",
+      "reason": "reads scan reports; check-ci-tool-pins compares tool versions"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-23",
+    "builder": "claude-opus-5-6",
+    "task": "rice-kb:.scratch/rice-ci-v1/issues/ledger-rice-b-claude.md",
+    "promoted_from": "scripts/security-findings.sh"
+  }
+}
