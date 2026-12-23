@@ -96,6 +96,11 @@ jq '.packages += {"node_modules/@acme/a": {version: "1.0.0"}, "node_modules/x/no
 cat "$tmp/more" > "$tmp/app/package-lock.json"
 export PRIVATE_SCOPES='@acme @moabualruz'
 audit 0 "$(answer)" >/dev/null; check named-scopes-stay-here '@acme-public/c' "$(versions)"
+PRIVATE_SCOPES=$'@acme\n@moabualruz\n'
+audit 0 "$(answer)" >/dev/null; check scopes-on-two-lines '@acme-public/c' "$(versions)"
+PRIVATE_SCOPES=''
+audit 0 "$(answer)" >/dev/null; check empty-means-the-default '@acme/a @acme/b @acme-public/c' "$(versions)"
+PRIVATE_SCOPES='  '; got=0; bash "$tool" "$tmp/app" >/dev/null 2>&1 || got=$?; check only-spaces 2 "$got"
 PRIVATE_SCOPES=acme; got=0; bash "$tool" "$tmp/app" >/dev/null 2>&1 || got=$?; check no-scope 2 "$got"
 unset PRIVATE_SCOPES
 got=0; bash "$tool" >/dev/null 2>&1 || got=$?; check no-directory 2 "$got"

@@ -21,7 +21,7 @@ names of linked and workspace packages and of the scopes in PRIVATE_SCOPES. Exce
 DIR/osv-scanner.toml: id, ignoreUntil and reason.
 
 Environment:
-  PRIVATE_SCOPES        your own npm scopes, separated by spaces (default: @moabualruz)
+  PRIVATE_SCOPES        your own npm scopes, separated by spaces or lines (default: @moabualruz)
   GITHUB_STEP_SUMMARY   gets the reports too
   FINDINGS_FILE         gets the findings, one per line
 
@@ -33,8 +33,10 @@ fi
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 today="$(date -u +%F)"
-read -r -a scopes <<< "${PRIVATE_SCOPES-@moabualruz}"
-for scope in ${scopes[@]+"${scopes[@]}"}; do
+# An unset variable of a workflow arrives empty, so empty means the default. The value may have several lines.
+read -r -d '' -a scopes <<< "${PRIVATE_SCOPES:-@moabualruz}" || true
+[ "${#scopes[@]}" -gt 0 ] || { echo 'npm-audit: PRIVATE_SCOPES names no scope' >&2; exit 2; }
+for scope in "${scopes[@]}"; do
   [[ "$scope" =~ ^@[a-zA-Z0-9._~-]+$ ]] || { echo "npm-audit: PRIVATE_SCOPES: $scope is not a scope such as @name" >&2; exit 2; }
 done
 
@@ -66,7 +68,7 @@ for dir in "$@"; do
   rm -rf -- "$copy"
   mkdir "$copy"
   jq '{name: "audit", version: "0.0.0"} + del(.name, .version)' "$dir/package.json" > "$copy/package.json"
-  jq --arg scopes "${scopes[*]-}" '($scopes | split(" ")) as $own | del(.name) | del(.packages[""].name) | .packages |= with_entries(if .key != "" and (.value.link == true or (.key | (contains("node_modules/") | not) or (split("node_modules/") | last | split("/") | first as $scope | length > 1 and ($own | index($scope) != null))))
+  jq --arg scopes "${scopes[*]}" '($scopes | split(" ")) as $own | del(.name) | del(.packages[""].name) | .packages |= with_entries(if .key != "" and (.value.link == true or (.key | (contains("node_modules/") | not) or (split("node_modules/") | last | split("/") | first as $scope | length > 1 and ($own | index($scope) != null))))
       then .value |= del(.version, .dependencies, .devDependencies, .optionalDependencies, .peerDependencies, .peerDependenciesMeta) else . end)' \
     "$dir/package-lock.json" > "$copy/package-lock.json"
   if [ -n "$control" ]; then problem="$control"; else ask "$copy"; fi
