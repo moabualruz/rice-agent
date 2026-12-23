@@ -98,7 +98,7 @@ verified. The GitHub repository rename is a coordinator step after this local mi
 | `affected-go-packages` | CI should test only the Go packages a change can affect, and everything when unsure |
 | `npm-audit` | CI should ask the public registry about a lockfile without sending private package names |
 | `security-findings` | a security scan should give one list of findings instead of three reports |
-| `security-issue` | findings of a scheduled scan should stay visible in one GitHub issue without a red run |
+| `security-issue` | findings of a scheduled scan should stay visible in one GitHub issue without a red run; private repositories only, it refuses others |
 | `host-run` | running a command or script on a configured remote host (fish-safe, stdin bound) |
 | `job-watch` | running and observing a long local job without hand-written poll loops |
 | `pr-flow` | checking, watching and landing pull requests and workflow runs |

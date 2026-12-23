@@ -25,8 +25,8 @@ func TestHostRunAndJobWatchReplacesStayNarrow(t *testing.T) {
 		tool, cmd string
 		want      bool
 	}{
-		{"host-run", "ssh mkh@100.77.52.131 'bash -c \"uptime\"'", true},
-		{"host-run", "ssh -o ConnectTimeout=8 mkh@100.77.248.2 uptime", true},
+		{"host-run", "ssh user@100.64.0.10 'bash -c \"uptime\"'", true},
+		{"host-run", "ssh -o ConnectTimeout=8 user@100.64.0.20 uptime", true},
 		{"host-run", "ssh-keygen -t ed25519 -f key", false},
 		{"host-run", "git clone ssh://git@github.com/o/r.git", false},
 		{"host-run", "echo ssh is a protocol", false},

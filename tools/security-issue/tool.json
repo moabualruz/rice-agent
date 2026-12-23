@@ -1,7 +1,7 @@
 {
   "schema": "tool/v1",
   "name": "security-issue",
-  "summary": "Use when findings of a scheduled scan must stay visible without a red run.",
+  "summary": "Use when a private repository must keep scan findings visible without a red run.",
   "intents": [
     "one open issue for security findings",
     "open or close the security issue",
@@ -15,7 +15,8 @@
   "exit_codes": {
     "0": "the issue is up to date",
     "1": "GitHub refused or a variable is missing",
-    "2": "usage error"
+    "2": "usage error",
+    "3": "the repository is not private"
   },
   "platforms": [
     "darwin-arm64",
