@@ -43,13 +43,14 @@ echo "{\"behind_by\":0,\"merge_base_commit\":{\"sha\":\"$B\"}}" >"$g/compare"
 echo "{\"total_count\":1,\"workflow_runs\":[{\"id\":77,\"run_number\":5,\"run_attempt\":1,\"status\":\"completed\",\"conclusion\":\"success\",\"event\":\"pull_request\",\"path\":\".github/workflows/ci.yml\",\"head_sha\":\"$H\",\"head_repository\":{\"full_name\":\"$R\"}}]}" >"$g/runs"
 echo "{\"total_count\":2,\"jobs\":[{\"name\":\"test (a/b)\",\"status\":\"completed\",\"conclusion\":\"success\",\"steps\":[]},{\"name\":\"ci\",\"status\":\"completed\",\"conclusion\":\"success\",\"steps\":[{\"name\":\"verdict\",\"conclusion\":\"success\"},{\"name\":\"Everything was tested in tree $T\",\"conclusion\":\"success\"}]}]}" >"$g/jobs"
 
+args=() # more arguments of the tool in answer
 # answer WANT NAME REASON [VAR=VALUE...]: runs the tool on $tmp/api; stdout must be exactly the one line.
 answer() {
   local want="$1" name="$2" reason="$3" rc=0
   shift 3
   env PATH="$tmp/bin:$PATH" API="$tmp/api" GITHUB_EVENT_NAME=push GITHUB_REF=refs/heads/main GITHUB_SHA="$S" \
     GITHUB_REPOSITORY="$R" GITHUB_RUN_ATTEMPT=1 GITHUB_EVENT_PATH="$tmp/api/event" "$@" \
-    "$BASH" "$entry" --workflow ci.yml --proof "ci/Everything was tested in tree" >"$tmp/out" 2>"$tmp/err" || rc=$?
+    "$BASH" "$entry" --workflow ci.yml --proof "ci/Everything was tested in tree" ${args[@]+"${args[@]}"} >"$tmp/out" 2>"$tmp/err" || rc=$?
   if [ "$rc" -eq 0 ] && [ "$(cat "$tmp/out")" = "proven=$want" ] && grep -qF -e "$reason" "$tmp/err"; then
     pass "$name"
   else
@@ -118,6 +119,20 @@ change jobs ".jobs[1].steps[1].name = \"Everything was tested in tree $O\"" "ano
 change jobs '.jobs[1].steps[1].name = "Everything was tested in tree"' "left out" "a proof without a tree"
 change jobs '.jobs[1].name = "other"' "left out" "the proof step in another job"
 
+# --may-skip: the job "native" may be skipped, nothing else may.
+args=(--may-skip native)
+reset
+answer true "no such job in the run" "passed ci.yml"
+native() { jq -c ".total_count = 3 | .jobs += [{name: \"$1\", status: \"$2\", conclusion: \"$3\", steps: []}]" "$tmp/good/jobs" >"$tmp/api/jobs"; }
+native native completed skipped; answer true "the named job was skipped" "passed ci.yml"
+native native completed success; answer true "the named job ran" "passed ci.yml"
+for state in failure cancelled neutral timed_out; do native native completed "$state"; answer false "the named job ended as $state" "left out"; done
+native native in_progress null; answer false "the named job still runs" "left out"
+native "native (a)" completed skipped; answer false "a skipped job with a longer name" "left out"
+change jobs ".jobs[0].conclusion = \"skipped\"" "left out" "another skipped job"
+args=()
+native native completed skipped; answer false "the job was skipped without the option" "left out"
+
 for f in commit head pulls compare runs jobs; do
   reset; rm "$tmp/api/$f"; answer false "an API error for $f" "run everything"
   reset; echo '<html>' >"$tmp/api/$f"; answer false "no JSON for $f" "run everything"
@@ -135,6 +150,10 @@ usage --workflow ci.yml
 usage --workflow ../ci.yml --proof ci/x
 usage --workflow ci.yml --proof ci
 usage --workflow
+usage --workflow ci.yml --proof ci/x --may-skip
+usage --workflow ci.yml --proof ci/x --may-skip ""
+usage --workflow ci.yml --proof ci/x --may-skip ci
+usage --workflow ci.yml --proof ci/x --branch ""
 usage --no-such-option
 if grep -q '^Usage: ci-tree-proven ' <<<"$("$BASH" "$entry" --help)"; then pass "--help"; else fail "--help"; fi
 
