@@ -20,7 +20,7 @@ when the list does and closes when a complete scan finds nothing. A scan that di
 
 Never wire this into a PUBLIC repository: the issue would show everybody an open weakness. The tool asks GitHub for the visibility
 first and refuses unless the repository is private or internal. Report findings of a public repository as a private security
-advisory instead.
+advisory instead. Before a repository becomes public, delete its issue: the tool only refuses, it removes nothing.
 
   --dry-run   print the change instead of making it; the open issues are still read
 
