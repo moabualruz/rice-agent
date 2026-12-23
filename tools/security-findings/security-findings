@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# security-findings DIR: prints what the security scan found as GITHUB_OUTPUT, for security-issue.
+# Canonical home: rice-agent tools/security-findings. Repositories vendor this file unchanged.
+# DIR holds the report of each scanner that finished: govulncheck (its text), gosec (SEVERITY CONFIDENCE RULE FILE:LINE) and
+# npm (the FINDINGS_FILE of npm-audit). A missing one means that the scan is not complete.
+# No line numbers: they move with every change. Below HIGH gosec is counted for each rule, which still shows a new place.
+set -euo pipefail
+if [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then
+  cat <<'EOF'
+Usage: security-findings DIR
+
+Turn the reports of a security scan into one sorted list and print it as GitHub step outputs: findings, count and complete.
+DIR holds one report of each scanner that finished: govulncheck, gosec and npm. When one is missing or not readable the
+output is only complete=false. Next step: security-issue.
+
+Exit codes: 0 output printed, 1 a report could not be processed, 2 usage error
+EOF
+  exit 0
+fi
+[ "$#" -eq 1 ] || { echo 'usage: security-findings DIR' >&2; exit 2; }
+dir="$1"
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+for scanner in govulncheck gosec npm; do
+  [ -f "$dir/$scanner" ] || { echo complete=false; exit 0; }
+done
+awk 'function flush() { if (id != "" && !placed) print "govulncheck " id; placed = 0 }
+  /^Vulnerability #/ { flush(); id = $NF; next }
+  /^ *Found in: / && id != "" { print "govulncheck " id " " $NF; placed = 1 }
+  END { flush() }' "$dir/govulncheck" > "$tmp/list"
+# Findings in a form that is not known here must not look like none.
+if [ ! -s "$tmp/list" ] && ! grep -q '^No vulnerabilities found' "$dir/govulncheck"; then echo complete=false; exit 0; fi
+awk -v root="$PWD/" '{ rule = $1 " " $3; path = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, "", path); sub(/:[0-9-]+$/, "", path)
+    if (index(path, root) == 1) path = substr(path, length(root) + 1)
+    n[$1 == "HIGH" ? "gosec " rule " " path : "gosec " rule]++ }
+  END { for (k in n) print k ": " n[k] }' "$dir/gosec" >> "$tmp/list"
+cat "$dir/npm" >> "$tmp/list"
+LC_ALL=C sort -u "$tmp/list" > "$tmp/sorted"
+sed '/^[[:space:]]*$/d' "$tmp/sorted" > "$tmp/findings"
+count="$(wc -l < "$tmp/findings" | tr -d ' ')"
+end="end-$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+# Only now, when the whole list is there. The count shows whether it arrives: GitHub drops an output with a masked value.
+{ echo "findings<<$end"; cat "$tmp/findings"; echo "$end"; echo "count=$count"; echo complete=true; } > "$tmp/output"
+cat "$tmp/output"
