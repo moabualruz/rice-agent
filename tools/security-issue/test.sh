@@ -9,6 +9,7 @@ cat > "$tmp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 set -euo pipefail
 [ -z "${GH_FAILS:-}" ] || exit 1
+if [ "$*" = 'repo view o/r --json visibility --jq .visibility' ]; then echo "${VISIBILITY-PRIVATE}"; exit; fi
 [ "$1" = issue ]; verb="$2"; shift 2
 number='' title='' body=''
 case "${1:-}" in [0-9]*) number="$1"; shift ;; esac
@@ -72,5 +73,9 @@ check long-list-says-so 1 "$(jq -r '.[2].body' "$tmp/issues" | grep -c '^and mor
 check same-long-list-says-nothing '' "$(scan true "$many")"
 jq '.[2].body |= sub("npm high package-10000\n"; "") | .[2].body |= sub("\n```\n"; "\nnpm high package-10000\n```\n")' "$tmp/issues" > "$tmp/next"; mv "$tmp/next" "$tmp/issues"
 check list-out-of-order '' "$(scan true "$many")"
+# Not even a read of the issues, and nothing of the finding in the text.
+for v in PUBLIC '' SOMETHING; do VISIBILITY="$v" check "refuses-visibility '$v'" 'exit 3' "$(VISIBILITY="$v" scan true 'npm high secret-weakness')"; check "asks-nothing-more '$v'" 0 "$(wc -l < "$tmp/calls" | tr -d ' ')"; done
+check refusal-names-no-finding 0 "$(FAKE="$tmp" PATH="$tmp/bin:$PATH" VISIBILITY=PUBLIC COMPLETE=true FINDINGS='npm high secret-weakness' COUNT=1 RUN_URL=https://run GITHUB_REPOSITORY=o/r bash "$tool" 2>&1 | grep -c secret-weakness || true)"
+check internal-is-private '' "$(VISIBILITY=INTERNAL scan true "$many")"
 export GH_FAILS=1; check github-does-not-answer 'exit 1' "$(scan true 'npm high a')"
 exit "$fail"

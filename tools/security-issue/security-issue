@@ -4,6 +4,7 @@
 # Keeps one open issue with what the security scan of main found. A finding turns no run red, so the issue is where it shows.
 # It opens with the first finding, changes when the list does, and closes when a complete scan finds nothing. A scan that did
 # not finish says nothing about the code: it closes nothing and removes nothing from the list.
+# Only for private repositories: in a public one the list would show everybody an open weakness, so the tool refuses.
 # Env: COMPLETE (true when every scanner finished), FINDINGS (one per line), COUNT (its lines, so that a lost list does not look
 # like a clean scan), RUN_URL, GITHUB_REPOSITORY and, for gh, GH_TOKEN.
 set -euo pipefail
@@ -17,17 +18,27 @@ Usage: security-issue [--dry-run]
 Keep one open GitHub issue with what the security scan of the default branch found. It opens with the first finding, changes
 when the list does and closes when a complete scan finds nothing. A scan that did not finish closes nothing.
 
+Never wire this into a PUBLIC repository: the issue would show everybody an open weakness. The tool asks GitHub for the visibility
+first and refuses unless the repository is private or internal. Report findings of a public repository as a private security
+advisory instead.
+
   --dry-run   print the change instead of making it; the open issues are still read
 
 Environment: COMPLETE, FINDINGS and COUNT (the outputs of security-findings), RUN_URL, GITHUB_REPOSITORY and, for gh, GH_TOKEN.
 
-Exit codes: 0 the issue is up to date, 1 GitHub refused or a variable is missing, 2 usage error
+Exit codes: 0 the issue is up to date, 1 GitHub refused or a variable is missing, 2 usage error,
+3 the repository is not private
 EOF
     exit 0
     ;;
   *) echo 'usage: security-issue [--dry-run]' >&2; exit 2 ;;
 esac
 : "${RUN_URL:?}" "${GITHUB_REPOSITORY:?}"
+visibility="$(gh repo view "$GITHUB_REPOSITORY" --json visibility --jq .visibility)"
+case "$visibility" in
+  PRIVATE | INTERNAL) ;;
+  *) echo "security-issue: refused, $GITHUB_REPOSITORY is ${visibility:-of unknown visibility}; findings belong only in a private repository" >&2; exit 3 ;;
+esac
 change() { # what gh issue does, with its arguments
   if [ -n "$dry" ]; then echo "security-issue: would $1 the issue"; else gh issue "$@"; fi
 }
