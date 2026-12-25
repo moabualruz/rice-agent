@@ -19,7 +19,7 @@ import (
 // Each fixture under testdata/gates/root/tools fails exactly one gate (or none), and a failed
 // gate stops the later ones.
 func TestCheckFixtures(t *testing.T) {
-	requireCommands(t, "shellcheck")
+	requireCommands(t, "shellcheck", "node")
 	isolate(t, fixtureRoot)
 	useIndex(t, nil)
 	cases := []struct {
@@ -32,6 +32,8 @@ func TestCheckFixtures(t *testing.T) {
 		{"g3-bad-help", "PASS PASS FAIL SKIPPED SKIPPED SKIPPED", `does not start with "Usage:"`, 1},
 		{"g3-undocumented-dry-run", "PASS PASS FAIL SKIPPED SKIPPED SKIPPED", "dry_run flag --dry-run", 1},
 		{"g4-shellcheck", "PASS PASS PASS FAIL SKIPPED SKIPPED", "SC2086", 1},
+		{"g4-node-syntax", "PASS PASS PASS FAIL SKIPPED SKIPPED", "SyntaxError", 1},
+		{"node-tool", "PASS PASS PASS PASS PASS PASS", "", 0},
 		{"g5-failing-test", "PASS PASS PASS PASS FAIL SKIPPED", "FAIL motivating case", 1},
 		{"g6-bad-origin", "PASS PASS PASS PASS PASS FAIL", "not a calendar date", 1},
 		{"g6-network-read", "PASS PASS PASS PASS PASS WARN", "calls curl while side_effects is read", 0},
@@ -64,7 +66,7 @@ func TestCheckAllFixtures(t *testing.T) {
 	if code != 1 {
 		t.Errorf("exit %d, want 1", code)
 	}
-	if !strings.Contains(out, "check: 9 tools: 3 passed, 6 failed, 0 incomplete") {
+	if !strings.Contains(out, "check: 11 tools: 4 passed, 7 failed, 0 incomplete") {
 		t.Errorf("summary wrong\n%s", out)
 	}
 	if l := parseCheck(t, out)["(repository)/G4"]; l.status != "PASS" {

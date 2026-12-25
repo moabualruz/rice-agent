@@ -1,0 +1,4 @@
+#!/bin/sh
+# g4-node-syntax: gate fixture. It answers --help as a shell script and is no module.
+echo 'Usage: g4-node-syntax <word>'
+exit 0

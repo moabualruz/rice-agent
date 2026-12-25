@@ -332,6 +332,25 @@ func (c *checker) iface(t *manifest.Tool) gateResult {
 	return pass()
 }
 
+// nodeSyntax parses an ES module entry. It checks a copy that ends in .mjs: "node --check" accepts every file without an
+// extension that starts like a module, also a broken one (Node 24.18.0). An entry has no extension, so it cannot hold types.
+func nodeSyntax(entry string) proc {
+	source, err := os.ReadFile(entry)
+	if err != nil {
+		return proc{code: -1, startErr: err}
+	}
+	dir, err := os.MkdirTemp("", "rice-agent-node-")
+	if err != nil {
+		return proc{code: -1, startErr: err}
+	}
+	defer os.RemoveAll(dir)
+	file := filepath.Join(dir, "entry.mjs")
+	if err := os.WriteFile(file, source, 0o600); err != nil {
+		return proc{code: -1, startErr: err}
+	}
+	return runProc(dir, staticTimeout, false, "node", "--check", file)
+}
+
 // G4: no Python, no em or en dash, the language's static check, then gitleaks when installed.
 func (c *checker) static(t *manifest.Tool) gateResult {
 	if py := walkPython(t.Dir); len(py) > 0 {
@@ -352,6 +371,17 @@ func (c *checker) static(t *manifest.Tool) gateResult {
 			missing = append(missing, "go")
 		} else if r := runProc(t.Dir, staticTimeout, true, "go", "vet", "."); r.code != 0 {
 			return failf("go vet: %s", firstFinding(r.stderr, r.startErr, r.timedOut))
+		}
+	case "typescript":
+		if _, err := exec.LookPath("node"); err != nil {
+			missing = append(missing, "node")
+		} else if r := nodeSyntax(t.EntryPath()); r.code != 0 {
+			// Node prints the place first and the error some lines later.
+			text := r.stderr
+			if i := strings.Index(text, "SyntaxError"); i >= 0 {
+				text = text[i:]
+			}
+			return failf("node --check: %s", firstFinding(text, r.startErr, r.timedOut))
 		}
 	default:
 		return failf("no static check for language %q in agent-dry; build the tool in bash or go", t.Language)
