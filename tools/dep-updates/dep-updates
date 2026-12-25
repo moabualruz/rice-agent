@@ -13,22 +13,28 @@ const RENOVATE = '44.264.1';
 const PUBLIC = 'https://registry.npmjs.org/';
 const MAX_PATCH = 20 * 1024 * 1024;
 const usage = `Usage: dep-updates resolve --out DIR [--report FILE]
-       dep-updates check PATCH [--dry-run]
+       dep-updates check PATCH [--report-to FILE] [--dry-run]
 
 resolve   look up new versions, write the small ones into package.json, go.mod and their lock files,
           and leave DIR/deps.patch and DIR/summary.md. Major versions are only listed. Needs a clean checkout.
 check     put PATCH into the index of a clean checkout, if it holds new versions in manifests and lock files
-          and nothing else. Refuses every other file and content.
+          and nothing else. Only small steps upwards; the same version keeps its content. Refuses all the rest.
 
 Options:
   --out DIR       where the result goes; outside the repository
   --report FILE   use this Renovate report instead of a new one
+  --report-to FILE  write the new packages and versions there for the reviewer, those with an install script first
   --dry-run       check only, leave the index as it was
 
 Environment: NPM_CONFIG_REGISTRY, a registry that also has the private packages. Its address never reaches a lock file.
 Exit codes: 0 done, also when nothing is new; 1 refused; 2 usage; 3 a program is missing or failed.
 Example: dep-updates resolve --out "$RUNNER_TEMP/deps"
 `;
+
+// Folders whose content comes from another repository: at the top, and at any depth.
+const FOREIGN = ['contracts', 'vendor', 'mods', 'fixtures', 'release', 'release-packages'];
+const FOREIGN_ANYWHERE = ['node_modules', 'testdata', 'templates', 'template'];
+const isForeign = (file) => { const parts = file.split('/').slice(0, -1); return FOREIGN.includes(parts[0]) || parts.some((p) => FOREIGN_ANYWHERE.includes(p)); };
 
 // The rules stand here and not in each repository, so they are the same everywhere.
 const config = {
@@ -39,7 +45,7 @@ const config = {
   osvVulnerabilityAlerts: true,
   enabledManagers: ['npm', 'gomod'],
   // What comes from another repository is updated there.
-  ignorePaths: ['**/node_modules/**', 'contracts/**', 'vendor/**', 'mods/**', 'fixtures/**', '**/testdata/**', '**/templates/**', '**/template/**', 'release/**', 'release-packages/**'],
+  ignorePaths: [...FOREIGN.map((d) => `${d}/**`), ...FOREIGN_ANYWHERE.map((d) => `**/${d}/**`)],
   packageRules: [
     // Private Go modules are not asked for at a public server.
     { matchManagers: ['gomod'], matchPackageNames: ['github.com/moabualruz/**'], enabled: false },
@@ -51,7 +57,13 @@ const config = {
   ],
 };
 
-const VERSION = /^[~^]?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/;
+const VERSION = /^([~^]?)(\d+)\.(\d+)\.(\d+)$/;
+// The only step this job may make: up, within the same major version, and below 1.0 within the same minor one.
+function isSmallStep(from, to, sameMinor = true) {
+  const [a, b] = [VERSION.exec(from ?? ''), VERSION.exec(to ?? '')];
+  if (!a || !b || a[1] !== b[1] || a[2] !== b[2] || (a[2] === '0' && sameMinor && a[3] !== b[3])) return false;
+  return Number(b[3]) > Number(a[3]) || (b[3] === a[3] && Number(b[4]) > Number(a[4]));
+}
 const NPM_SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'overrides'];
 
 class Refused extends Error {}
@@ -91,7 +103,7 @@ function plan(report) {
       const updates = (dep.updates ?? []).filter((u) => ['major', 'minor', 'patch', 'pin'].includes(u.updateType) && u.newValue !== dep.currentValue);
       for (const u of updates) if (u.updateType !== 'pin' && isMajor(name, dep.currentValue, u.updateType)) held.set(`${name} ${from} -> ${u.newVersion}`, true);
       const small = updates.filter((u) => u.updateType !== 'pin' && !isMajor(name, dep.currentValue, u.updateType)).at(-1);
-      if (!small || (manager === 'npm' && !(NPM_SECTIONS.includes(dep.depType) && VERSION.test(dep.currentValue ?? '')))) continue;
+      if (!small || (manager === 'npm' && !(NPM_SECTIONS.includes(dep.depType) && isSmallStep(dep.currentValue, small.newValue)))) continue;
       taken.push({ manager, file: file.packageFile, section: dep.depType, key: dep.depName, name, from, old: dep.currentValue, value: small.newValue, to: small.newVersion });
     }
   }
@@ -175,7 +187,7 @@ function resolve(out, reportFile) {
       report = join(work, 'report.json');
       const own = process.env.NPM_CONFIG_REGISTRY;
       writeFileSync(join(work, 'config.json'), JSON.stringify(own && own !== PUBLIC ? { ...config, npmrc: `@moabualruz:registry=${own}` } : config));
-      run('npx', ['--yes', `renovate@${RENOVATE}`, '--platform=local', '--dry-run=full', '--require-config=ignored', '--report-type=file', `--report-path=${report}`], { env: { RENOVATE_CONFIG_FILE: join(work, 'config.json'), LOG_LEVEL: 'warn' } });
+      run('npx', ['--yes', `renovate@${RENOVATE}`, '--platform=local', '--dry-run=full', '--require-config=ignored', '--report-type=file', `--report-path=${report}`], { env: { RENOVATE_CONFIG_FILE: join(work, 'config.json'), RENOVATE_BASE_DIR: join(work, 'base'), LOG_LEVEL: 'warn' } });
     }
     const found = plan(JSON.parse(readFileSync(report, 'utf8')));
     const locks = new Map(), modules = new Map(), done = [];
@@ -220,51 +232,146 @@ function newer(a, b) {
   return String(x.slice(3)) > String(y.slice(3));
 }
 
+// ---- check: everything below takes the difference for hostile, since the step that made it ran foreign programs. ----
+
 const SECTIONS = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies', 'overrides'];
+const NAME = /^(?:@[a-z0-9~-][a-z0-9._~-]*\/)?[a-zA-Z0-9~-][a-zA-Z0-9._~-]*$/;
+const LOCK_VERSION = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const keep = (entry, names) => Object.fromEntries(names.filter((n) => entry[n] !== undefined).map((n) => [n, entry[n]]));
+const parse = (file, text) => {
+  // A repeated key could show one value here and another one to npm.
+  const value = JSON.parse(text);
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) refuse(`${file} is no object`);
+  return value;
+};
+
+// The dependency sections of one package: the same names, and every other version is a small step.
+function checkSections(where, old, now) {
+  const visit = (place, a, b) => {
+    if (same(a, b)) return;
+    if (typeof a === 'string' && typeof b === 'string') { if (!isSmallStep(a, b)) refuse(`${place}: ${show(a)} to ${show(b)} is no small step`); return; }
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || !same(Object.keys(a), Object.keys(b))) refuse(`${place} has other names than before`);
+    for (const key of Object.keys(a)) visit(`${place} ${show(key)}`, a[key], b[key]);
+  };
+  for (const key of SECTIONS) visit(`${where}: ${key}`, old[key], now[key]);
+}
+// Text of the difference that goes into a log or a pull request: nothing that could be a command or a link.
+const show = (text) => String(text).replace(/[^\w@/.^~+-]/g, '?').slice(0, 120);
 
 function checkManifest(file, before, after) {
-  const old = JSON.parse(before), now = JSON.parse(after);
+  const old = parse(file, before), now = parse(file, after);
   if (!same(Object.keys(old), Object.keys(now))) refuse(`${file}: other entries than before`);
-  for (const key of Object.keys(old)) if (!SECTIONS.includes(key) && !same(old[key], now[key])) refuse(`${file}: ${key} was changed`);
-  const versions = (where, a, b) => {
-    if (typeof a === 'string' && typeof b === 'string') { if (a !== b && !(VERSION.test(b) && VERSION.test(a))) refuse(`${file}: ${where} is no plain version`); return; }
-    if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || !same(Object.keys(a), Object.keys(b))) refuse(`${file}: ${where} has other names than before`);
-    for (const key of Object.keys(a)) versions(`${where} ${key}`, a[key], b[key]);
-  };
-  for (const key of SECTIONS) if (old[key] !== undefined) versions(key, old[key], now[key]);
+  for (const key of Object.keys(old)) if (!SECTIONS.includes(key) && !same(old[key], now[key])) refuse(`${file}: ${show(key)} was changed`);
+  checkSections(file, old, now);
+  // Only the text of the versions may differ, so that no repeated key hides behind what JSON.parse returns.
+  const plain = (text) => text.replace(/"[~^]?\d+\.\d+\.\d+"/g, '""');
+  if (plain(before) !== plain(after)) refuse(`${file}: more than versions was changed`);
 }
 
-function checkLock(file, before, after) {
-  const old = JSON.parse(before), now = JSON.parse(after);
-  for (const [path, entry] of Object.entries(now.packages ?? {})) {
-    // What decides which bytes get installed. npm also moves marks such as "peer" from one entry to another.
-    const source = (e) => e && [e.version, e.resolved, e.integrity, e.name, e.link, e.inBundle];
-    if (!path || (path.includes('node_modules/') && same(source(old.packages?.[path]), source(entry)))) continue;
-    if (!path.includes('node_modules/')) { // a workspace of the repository
-      const { dependencies, devDependencies, optionalDependencies, peerDependencies, ...rest } = entry;
-      const was = Object.fromEntries(Object.entries(old.packages?.[path] ?? {}).filter(([k]) => k in rest));
-      if (!same(was, rest)) refuse(`${file}: the entry of ${path} was changed`);
+// What decides which code is installed and run. npm also moves marks such as "peer" and "dev", which decide nothing here.
+const CONTENT = ['name', 'version', 'integrity', 'link', 'inBundle', 'bin', 'hasInstallScript', 'dependencies', 'optionalDependencies', 'peerDependencies', 'peerDependenciesMeta', 'bundleDependencies'];
+const nameOf = (path, entry) => entry.name ?? path.slice(path.lastIndexOf('node_modules/') + 13);
+
+function checkLock(file, before, after, notes) {
+  const old = parse(file, before), now = parse(file, after);
+  // npm writes this text itself, byte for byte; a repeated key or anything else that JSON.parse hides would be lost here.
+  if (`${JSON.stringify(now, null, 2)}\n` !== after && JSON.stringify(now) !== after.trimEnd()) refuse(`${file} is not as npm writes it`);
+  if (![2, 3].includes(old.lockfileVersion) || !now.packages || typeof now.packages !== 'object') refuse(`${file} has no packages`);
+  if (old.dependencies || now.dependencies) refuse(`${file} has the old section dependencies`);
+  const top = ({ packages, ...rest }) => rest;
+  if (!same(top(old), top(now))) refuse(`${file}: the head was changed`);
+
+  const known = new Map(), names = new Map(); // names: the newest version of each before
+  for (const [path, entry] of Object.entries(old.packages)) if (path.includes('node_modules/') && !entry.link) {
+    const name = path.slice(path.lastIndexOf('node_modules/') + 13);
+    if (!names.has(name) || newer(entry.version, names.get(name))) names.set(name, entry.version);
+    if (entry.integrity) known.set(`${nameOf(path, entry)}@${entry.version}`, entry);
+  }
+  for (const [path, entry] of Object.entries(now.packages)) {
+    const was = old.packages[path];
+    if (!path.includes('node_modules/')) { // the repository's own packages
+      if (!was) refuse(`${file}: ${show(path)} is new`);
+      const own = (e) => { const { peer, dev, optional, devOptional, ...rest } = e; for (const k of SECTIONS) delete rest[k]; return rest; };
+      if (!same(own(was), own(entry))) refuse(`${file}: the entry of ${show(path) || 'the project'} was changed`);
+      checkSections(`${file} ${show(path)}`, was, entry);
       continue;
     }
-    if (entry.link || entry.inBundle) { if (!same(old.packages?.[path]?.resolved, entry.resolved)) refuse(`${file}: ${path} points to another place`); continue; }
-    const place = entry.resolved ?? '';
-    if (!place.startsWith(PUBLIC)) refuse(`${file}: ${path} does not come from the public registry`);
-    if (!/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity ?? '')) refuse(`${file}: ${path} has no SHA-512`);
-    // The file has to belong to the package of that name, or a lock could bring another one under it.
-    const name = entry.name ?? path.slice(path.lastIndexOf('node_modules/') + 13);
-    if (!place.startsWith(`${PUBLIC}${name}/-/`)) refuse(`${file}: ${path} is another package`);
-    if (entry.name !== old.packages?.[path]?.name && entry.name !== undefined) refuse(`${file}: ${path} got another name`);
+    if (was && same(keep(was, [...CONTENT, 'resolved']), keep(entry, [...CONTENT, 'resolved']))) continue;
+    const at = `${file}: ${show(path)}`;
+    if (path.startsWith('/') || path.includes('\\') || path.split('/').some((p) => p === '' || p === '.' || p === '..')) refuse(`${at} lies outside`);
+    if (entry.link || was?.link) refuse(`${at} is a link`);
+    const place = path.slice(path.lastIndexOf('node_modules/') + 13), name = nameOf(path, entry), version = entry.version;
+    if (!NAME.test(place) || !NAME.test(name) || !LOCK_VERSION.test(version ?? '')) refuse(`${at} has no usable name or version`);
+    // Another name than the folder is an alias. A package that was there under its own name may not become one.
+    if (name !== place && was?.name !== name && names.has(place)) refuse(`${at} became another package`);
+    if (entry.inBundle) { // comes inside the package around it, which is judged itself
+      if (path.indexOf('node_modules/') === path.lastIndexOf('node_modules/') || entry.resolved || entry.integrity) refuse(`${at} is in no package`);
+      if (!was) notes.push({ name, version, script: Boolean(entry.hasInstallScript), how: 'new' });
+      continue;
+    }
+    if (!/^sha512-[A-Za-z0-9+/]{86}==$/.test(entry.integrity ?? '')) refuse(`${at} has no SHA-512`);
+    const wanted = `${PUBLIC}${name}/-/${name.split('/').pop()}-${version.replace(/\+.*$/, '')}.tgz`;
+    const before = known.get(`${name}@${version}`);
+    if (entry.resolved !== wanted && !(entry.resolved === undefined && before && before.resolved === undefined)) refuse(`${at} does not come from its place in the public registry`);
+    if (before) { // the same version is the same content
+      if (!same(keep(before, CONTENT), keep(entry, CONTENT))) refuse(`${at}: version ${show(version)} was there before with other content`);
+    } else notes.push({ name, version, script: Boolean(entry.hasInstallScript), how: !names.has(place) ? 'new' : newer(names.get(place), version) ? 'older' : 'new version' });
+  }
+
+  // The versions behind the repository's own dependencies move as in package.json. Those further down may also go back.
+  const find = (packages, from, name) => { for (let dir = from; ; dir = dir.includes('/') ? dir.slice(0, dir.lastIndexOf('/')) : '') { const entry = packages[`${dir ? `${dir}/` : ''}node_modules/${name}`]; if (entry || dir === '') return entry; } };
+  for (const [path, entry] of Object.entries(now.packages)) if (!path.includes('node_modules/')) for (const name of new Set(SECTIONS.slice(0, 3).flatMap((k) => Object.keys(entry[k] ?? {})))) {
+    const [a, b] = [find(old.packages, path, name), find(now.packages, path, name)];
+    if (a && !b) refuse(`${file}: ${show(name)} is gone`);
+    if (a && b && a.version !== b.version && !isSmallStep(a.version, b.version)) refuse(`${file}: ${show(name)} ${show(a.version)} to ${show(b.version)} is no small step`);
   }
 }
 
-function checkModule(file, before, after) {
-  // Only lines "module version" may differ. replace, exclude, go and toolchain stay as they are.
-  const rest = (text) => lines(text).map((l) => l.trim()).filter((l) => !/^(?:require )?[a-z0-9][\w.~/-]*\.[\w.~/-]+ v\d[\w.+-]*(?: \/\/ indirect)?$/.test(l) && !/^(?:require \(|\))$/.test(l));
-  if (!same(rest(before), rest(after))) refuse(`${file}: more than versions was changed`);
+function modules(file, text) { // go.mod as its versions and everything else
+  const found = new Map(), rest = [];
+  for (const line of lines(text).map((l) => l.trim())) {
+    const m = /^(?:require )?([a-z0-9][\w.~-]*\.[\w~-]+(?:\/[\w.~-]+)*) (v\d+\.\d+\.\d+[\w.+-]*)( \/\/ indirect)?$/.exec(line);
+    if (!m) { if (line !== 'require (' && line !== ')') rest.push(line); continue; }
+    if (found.has(m[1])) refuse(`${file} names ${show(m[1])} twice`);
+    found.set(m[1], { version: m[2], indirect: Boolean(m[3]) });
+  }
+  return { found, rest };
 }
 
-function check(patch, dryRun) {
+function checkModule(file, before, after, notes) {
+  const old = modules(file, before), now = modules(file, after);
+  // replace, exclude, go and toolchain stay as they are.
+  if (!same(old.rest, now.rest)) refuse(`${file}: more than versions was changed`);
+  for (const [name, m] of now.found) {
+    const was = old.found.get(name);
+    if (!was) { if (!m.indirect) refuse(`${file}: ${show(name)} is new`); notes.push({ name, version: m.version, how: 'new' }); continue; }
+    if (was.version === m.version) continue;
+    const plain = (v) => v.replace(/^v/, '').replace(/\+incompatible$/, '');
+    const small = m.indirect ? newer(m.version, was.version) && m.version.split('.')[0] === was.version.split('.')[0] : isSmallStep(plain(was.version), plain(m.version), !name.startsWith('golang.org/x/'));
+    if (!small) refuse(`${file}: ${show(name)} ${show(was.version)} to ${show(m.version)} is no small step`);
+    if (name.startsWith('github.com/moabualruz/')) refuse(`${file}: ${show(name)} is our own module`);
+  }
+}
+
+function checkSums(file, before, after) {
+  const read = (text) => { const sums = new Map(); for (const line of lines(text)) { const m = /^(\S+ v\S+) (h1:[A-Za-z0-9+/]{43}=)$/.exec(line) ?? refuse(`${file}: a line is no checksum`); if (sums.has(m[1]) && sums.get(m[1]) !== m[2]) refuse(`${file}: ${show(m[1])} has two checksums`); sums.set(m[1], m[2]); } return sums; };
+  const old = read(before);
+  for (const [what, sum] of read(after)) {
+    if (old.has(what)) { if (old.get(what) !== sum) refuse(`${file}: ${show(what)} has another checksum than before`); continue; }
+    // Go compares every public module with its open checksum database, but not a private one.
+    if (what.startsWith('github.com/moabualruz/')) refuse(`${file}: ${show(what)} is our own module`);
+  }
+}
+
+// For the reviewer: what nobody could judge from the difference alone.
+function describe(notes) {
+  const unique = [...new Map(notes.map((n) => [`${n.name}@${n.version}`, n])).values()].sort((a, b) => Number(b.script ?? 0) - Number(a.script ?? 0) || (a.name < b.name ? -1 : 1));
+  const part = (title, list) => `### ${title} (${list.length})\n\n${list.length ? list.map((n) => `- \`${show(n.name)}\` ${show(n.version)}`).join('\n') : '- none'}\n`;
+  return [part('Runs a script when it is installed, as the lock file says', unique.filter((n) => n.script)), part('New packages and modules, read these', unique.filter((n) => !n.script && n.how === 'new')), part('Older than what was there, read these', unique.filter((n) => !n.script && n.how === 'older')), part('New versions', unique.filter((n) => !n.script && n.how === 'new version'))].join('\n');
+}
+
+function check(patch, dryRun, reportTo) {
   if (git('status', '--porcelain') !== '') refuse('the checkout is not clean');
   const info = lstatSync(patch);
   if (!info.isFile() || info.size > MAX_PATCH) refuse('the difference is no plain file or too large');
@@ -273,17 +380,19 @@ function check(patch, dryRun) {
   try {
     const applied = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', 'apply', '--index', '--whitespace=nowarn', patch], { encoding: 'utf8' });
     if (applied.status !== 0) refuse('the difference does not fit this commit');
-    const kinds = { 'package.json': checkManifest, 'package-lock.json': checkLock, 'go.mod': checkModule, 'go.sum': (file, _, after) => { if (lines(after).some((l) => !/^\S+ v\S+ h1:[A-Za-z0-9+/]{43}=$/.test(l))) refuse(`${file}: a line is no checksum`); } };
+    const kinds = { 'package.json': checkManifest, 'package-lock.json': checkLock, 'go.mod': checkModule, 'go.sum': checkSums }, notes = [];
     const changes = lines(git('diff', '--cached', '--raw', '--no-renames', '--abbrev=40'));
     for (const change of changes) {
       const [, oldMode, mode, kind, file] = /^:(\d+) (\d+) \w+ \w+ (\w)\t(.*)$/.exec(change) ?? refuse('a change of an unknown form');
-      if (kind !== 'M' || oldMode !== '100644' || mode !== '100644') refuse(`${file}: only existing plain files may change`);
-      const judge = Object.hasOwn(kinds, basename(file)) ? kinds[basename(file)] : refuse(`${file} is no manifest and no lock file`);
+      if (kind !== 'M' || oldMode !== '100644' || mode !== '100644') refuse(`${show(file)}: only existing plain files may change`);
+      const judge = Object.hasOwn(kinds, basename(file)) ? kinds[basename(file)] : refuse(`${show(file)} is no manifest and no lock file`);
+      if (isForeign(file)) refuse(`${show(file)} comes from another repository`);
       const before = git('show', `HEAD:${file}`), after = git('show', `:${file}`);
       const known = new Set(lines(before));
       if (lines(after).some((l) => !known.has(l) && PRIVATE.test(l))) refuse(`${file} names a private address`);
-      judge(file, before, after);
+      judge(file, before, after, notes);
     }
+    if (reportTo) writeFileSync(reportTo, describe(notes));
     good = true;
     console.log(`dep-updates: accepted, ${changes.length} files`);
   } finally {
@@ -304,11 +413,12 @@ function main(args) {
       process.chdir(git('rev-parse', '--show-toplevel').trim());
       resolve(out, report);
     } else if (command === 'check') {
-      const dry = rest.includes('--dry-run'), files = rest.filter((a) => a !== '--dry-run');
-      if (files.length !== 1 || files[0].startsWith('-')) return wrong();
-      const patch = absolute(files[0]);
+      const dry = rest.includes('--dry-run'), left = rest.filter((a) => a !== '--dry-run'), at = left.indexOf('--report-to');
+      const reportTo = at < 0 ? undefined : left.splice(at, 2)[1];
+      if ((at >= 0 && !reportTo) || left.length !== 1 || left[0].startsWith('-')) return wrong();
+      const patch = absolute(left[0]), target = reportTo && absolute(reportTo);
       process.chdir(git('rev-parse', '--show-toplevel').trim());
-      check(patch, dry);
+      check(patch, dry, target);
     } else return wrong();
     return 0;
   } catch (error) {

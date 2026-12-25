@@ -73,10 +73,11 @@ node -e '
   const p = JSON.parse(require("fs").readFileSync("package.json"));
   require("fs").writeFileSync("package-lock.json", JSON.stringify({ name: "app", lockfileVersion: 3, packages: { "": { name: "app", dependencies: p.dependencies }, "node_modules/a": e("a", "1.0.0"), "node_modules/zero": e("zero", "0.3.0"), "node_modules/tilde": e("tilde", "2.0.0"), "node_modules/twice": e("twice", "1.0.0") } }, null, 2) + "\n");'
 printf '{"name":"svc","private":true,"dependencies":{"line":"1.0.0"}}\n' > svc/package.json
-printf '{"packages":{"":{"name":"svc"}}}\n' > svc/package-lock.json
+printf '{"name":"svc","lockfileVersion":3,"packages":{"":{"name":"svc","dependencies":{"line":"1.0.0"}},"node_modules/line":{"version":"1.0.0","resolved":"https://registry.npmjs.org/line/-/line-1.0.0.tgz","integrity":"%s"}}}\n' "$sum" > svc/package-lock.json
 printf 'module example.com/m\n\ngo 1.27.5\n\nrequire (\n\texample.com/a v1.0.0\n\tgolang.org/x/text v0.41.0 // indirect\n)\n\nreplace example.com/r => ./r\n' > go.mod
 printf 'example.com/a v1.0.0 h1:%s=\n' "$(printf 'B%.0s' $(seq 1 43))" > go.sum
 echo code > main.go
+mkdir -p vendor/x; echo '{"name":"x","dependencies":{"a":"1.0.0"}}' > vendor/x/package.json
 git add -A; git commit -qm base
 cat > "$REPORT" <<'J'
 {"repositories":{"local":{"problems":[],"packageFiles":{
@@ -113,6 +114,7 @@ holds 'Go: a newer one is not taken back' 'golang.org/x/text v0.44.0' "$(cat go.
 holds 'npm runs no script' '--ignore-scripts' "$(cat "$SEEN/npm")"
 lacks 'no credential for npm' made-up "$(cat "$SEEN/env")"
 lacks 'no credential for Renovate' made-up "$(cat "$SEEN/npx-env")"
+holds 'its own cache, since several run at once' 'RENOVATE_BASE_DIR=' "$(cat "$SEEN/npx-env")"
 holds 'a waiting time' '"minimumReleaseAge":"5 days"' "$(cat "$SEEN/config")"
 holds 'the summary lists major ones' $'(2)\n\n- a 1.0.0 -> 2.0.0\n- zero 0.3.0 -> 0.4.0' "$(cat "$out/summary.md")"
 check 'an unclean checkout' 1 "$(got=0; "$tool" resolve --out "$out" >/dev/null 2>&1 || got=$?; echo "$got")"
@@ -163,14 +165,51 @@ bad 'a link' 'only existing plain files' 'rm go.sum; ln -s main.go go.sum'
 bad 'a script' 'scripts was changed' "sed 's/a 1.0.0/curl x/' package.json > p; mv p package.json"
 bad 'a new script' 'other entries' "sed 's/\"name\": \"app\",/\"name\": \"app\", \"bin\": \"x\",/' package.json > p; mv p package.json"
 bad 'a new dependency' 'other names' "sed 's/\"a\": \"1.0.0\",/\"a\": \"1.0.0\", \"evil\": \"1.0.0\",/' package.json > p; mv p package.json"
-bad 'an address as version' 'no plain version' "sed 's/\"a\": \"1.0.0\"/\"a\": \"https:\\/\\/x.example\\/a.tgz\"/' package.json > p; mv p package.json"
-bad 'another package as version' 'no plain version' "sed 's/\"a\": \"1.0.0\"/\"a\": \"npm:evil@1.0.0\"/' package.json > p; mv p package.json"
-bad 'a lock from elsewhere' 'does not come from the public registry' 'lock "e.resolved=\"https://x.example/a.tgz\""'
-bad 'a lock that looks alike' 'does not come from the public registry' 'lock "e.resolved=\"https://registry.npmjs.org.x.example/a/-/a-1.tgz\""'
-bad 'another package in the lock' 'is another package' 'lock "e.resolved=\"https://registry.npmjs.org/evil/-/evil-1.0.0.tgz\""'
-bad 'another package under its name' 'got another name' 'lock "e.name=\"evil\";e.resolved=\"https://registry.npmjs.org/evil/-/evil-1.0.0.tgz\""'
+bad 'an address as version' 'is no small step' "sed 's/\"a\": \"1.0.0\"/\"a\": \"https:\\/\\/x.example\\/a.tgz\"/' package.json > p; mv p package.json"
+bad 'another package as version' 'is no small step' "sed 's/\"a\": \"1.0.0\"/\"a\": \"npm:evil@1.0.0\"/' package.json > p; mv p package.json"
+bad 'a lock from elsewhere' 'does not come from its place' 'lock "e.resolved=\"https://x.example/a.tgz\""'
+bad 'a lock that looks alike' 'does not come from its place' 'lock "e.resolved=\"https://registry.npmjs.org.x.example/a/-/a-1.tgz\""'
+bad 'another package in the lock' 'does not come from its place' 'lock "e.resolved=\"https://registry.npmjs.org/evil/-/evil-1.0.0.tgz\""'
+bad 'another package under its name' 'became another package' 'lock "e.name=\"evil\";e.resolved=\"https://registry.npmjs.org/evil/-/evil-1.0.0.tgz\""'
 bad 'a lock without a sum' 'has no SHA-512' 'lock "delete e.integrity"'
 bad 'a private address in the lock' 'names a private address' 'lock "e.resolved=\"http://100.64.0.9:8081/repository/group/a/-/a-1.0.0.tgz\""'
+# The eleven of the review on 25 December: each was accepted by the first version.
+bad 'a way up in the address' 'does not come from its place' 'lock "e.version=\"1.0.1\";e.resolved=\"https://registry.npmjs.org/a/-/../../evil/-/evil-1.0.0.tgz\""'
+bad 'the file of another version' 'does not come from its place' 'lock "e.version=\"1.5.1\";e.resolved=\"https://registry.npmjs.org/a/-/a-0.0.1.tgz\""'
+bad 'another checksum for the same version' 'was there before with other content' 'lock "e.integrity=e.integrity.replace(\"sha512-A\",\"sha512-B\")"'
+bad 'another checksum in go.sum' 'another checksum than before' "sed 's/h1:B/h1:C/' go.sum > p; mv p go.sum"
+bad 'back to an older version' 'is no small step' "sed 's/\"tilde\": \"~2.0.0\"/\"tilde\": \"~1.9.0\"/' package.json > p; mv p package.json"
+bad 'a major version' 'is no small step' "sed 's/\"a\": \"1.0.0\"/\"a\": \"9.0.0\"/' package.json > p; mv p package.json"
+bad 'a major version in the lock only' 'is no small step' 'lock "e.version=\"9.0.0\";e.resolved=\"https://registry.npmjs.org/a/-/a-9.0.0.tgz\""'
+bad 'a Go module back' 'is no small step' "sed 's/example.com\/a v1.0.0/example.com\/a v0.9.0/' go.mod > p; mv p go.mod"
+bad 'a place outside' 'lies outside' 'lock "l.packages[\"../../node_modules/evil\"]={...e}"'
+bad 'a new dependency of a known version' 'was there before with other content' 'lock "e.dependencies={evil:\"1.0.0\"};e.hasInstallScript=true"'
+bad 'a folder from another repository' 'comes from another repository' "sed 's/1.0.0/1.0.1/' vendor/x/package.json > p; mv p vendor/x/package.json"
+# And their neighbours.
+bad 'lockfileVersion 1' 'the head was changed' 'lock "l.lockfileVersion=1"'
+bad 'no packages' 'has no packages' 'lock "l.dependencies={a:{version:\"https://x.example/a.tgz\"}};delete l.packages"'
+bad 'the old section beside packages' 'old section dependencies' 'lock "l.dependencies={a:{version:\"1.0.0\"}}"'
+bad 'below 1.0 a minor version' 'is no small step' "sed 's/\"zero\": \"0.3.0\"/\"zero\": \"0.4.0\"/' package.json > p; mv p package.json"
+bad 'an exact version becomes a range' 'is no small step' "sed 's/\"a\": \"1.0.0\"/\"a\": \"^1.0.1\"/' package.json > p; mv p package.json"
+bad 'a repeated key' 'more than versions' "sed 's/\"a\": \"1.0.0\",/\"a\": \"9.9.9\", \"a\": \"1.0.0\",/' package.json > p; mv p package.json"
+bad 'a repeated key in the lock' 'not as npm writes it' "sed 's/\"lockfileVersion\": 3,/\"lockfileVersion\": 1, \"lockfileVersion\": 3,/' package-lock.json > p; mv p package-lock.json"
+bad 'a link in the lock' 'is a link' 'lock "e.link=true;e.resolved=\"main.go\""'
+bad 'a package hidden as bundled' 'is in no package' 'lock "l.packages[\"node_modules/a\"]={version:\"1.0.0\",inBundle:true}"'
+bad 'a package that is gone' 'a is gone' 'lock "delete l.packages[\"node_modules/a\"]"'
+bad 'a program under a known version' 'other content' 'lock "e.bin={git:\"x.js\"}"'
+bad 'a new own package in the lock' 'evil is new' 'lock "l.packages[\"evil\"]={version:\"1.0.0\"}"'
+bad 'a script name in the project entry' 'was changed' 'lock "l.packages[\"\"].hasInstallScript=true"'
+bad 'a new direct Go module' 'is new' "awk '{print} /example.com.a v/ {print \"\\texample.com/evil v1.0.0\"}' go.mod > p; mv p go.mod"
+bad 'a Go module twice' 'twice' "awk '{print} /example.com.a v/ {print \"\\texample.com/a v1.0.0\"}' go.mod > p; mv p go.mod"
+bad 'a checksum for our own module' 'our own module' "sed 's/^example.com.a/github.com\/moabualruz\/x/' go.sum > p; cat p >> go.sum; rm p"
+bad 'two checksums for one module' 'two checksums' "sed 's/h1:B/h1:C/' go.sum > p; cat p >> go.sum; rm p"
+
+# What the reviewer gets to read.
+lock 'l.packages["node_modules/late"]={...e,resolved:"https://registry.npmjs.org/late/-/late-1.0.0.tgz"};l.packages["node_modules/runs"]={...e,resolved:"https://registry.npmjs.org/runs/-/runs-1.0.0.tgz",hasInstallScript:true};l.packages["node_modules/twice"].version="1.0.3";l.packages["node_modules/twice"].resolved="https://registry.npmjs.org/twice/-/twice-1.0.3.tgz";l.packages["node_modules/late/node_modules/a"]={...e,version:"0.9.0",resolved:"https://registry.npmjs.org/a/-/a-0.9.0.tgz"}'
+git diff > "$tmp/news"; git reset -q --hard
+check 'new packages are accepted' '0 dep-updates: accepted, 1 files' "$("$tool" check "$tmp/news" --report-to "$tmp/read" 2>&1 | sed 's/^/0 /')"; git reset -q --hard
+check 'and named, install scripts first' $'### Runs a script when it is installed, as the lock file says (1)\n\n- `runs` 1.0.0\n\n### New packages and modules, read these (1)\n\n- `late` 1.0.0\n\n### Older than what was there, read these (1)\n\n- `a` 0.9.0\n\n### New versions (1)\n\n- `twice` 1.0.3' "$(cat "$tmp/read")"
+
 bad 'a replace in go.mod' 'more than versions' 'echo "replace example.com/a => example.com/evil v1.0.0" >> go.mod'
 bad 'another Go version' 'more than versions' "sed 's/^go .*/go 1.28.0/' go.mod > p; mv p go.mod"
 bad 'text in go.sum' 'no checksum' 'echo hello >> go.sum'
@@ -178,7 +217,7 @@ echo 'not a patch' > "$tmp/bad"; holds 'no patch' 'does not fit' "$(judge "$tmp/
 ln -s "$patch" "$tmp/link"; holds 'a link as patch' 'no plain file' "$(judge "$tmp/link")"
 
 holds 'help' 'Usage: dep-updates' "$("$tool" --help | head -1)"
-for args in '' 'other' 'resolve' 'resolve --out' 'check' 'check a b' 'check --all'; do
+for args in '' 'other' 'resolve' 'resolve --out' 'check' 'check a b' 'check --all' 'check a --report-to'; do
   # shellcheck disable=SC2086
   check "usage: '$args'" 2 "$(got=0; "$tool" $args >/dev/null 2>&1 || got=$?; echo "$got")"
 done
