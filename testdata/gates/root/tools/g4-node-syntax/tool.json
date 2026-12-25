@@ -1,0 +1,30 @@
+{
+  "schema": "tool/v1",
+  "name": "g4-node-syntax",
+  "summary": "Use when a gate test needs the fixture g4-node-syntax.",
+  "intents": [
+    "fixture g4-node-syntax",
+    "gate fixture g4-node-syntax",
+    "check fixture g4-node-syntax"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "g4-node-syntax",
+  "language": "typescript",
+  "side_effects": "read",
+  "exit_codes": {
+    "0": "success",
+    "2": "usage error"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "origin": {
+    "date": "2026-10-17",
+    "builder": "fixture",
+    "task": "agent-dry ticket 04"
+  }
+}

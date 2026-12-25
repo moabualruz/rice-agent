@@ -1,0 +1,58 @@
+{
+  "schema": "tool/v1",
+  "name": "dep-updates",
+  "summary": "Use when a repository needs its weekly small package updates as a checked diff",
+  "intents": [
+    "weekly dependency updates",
+    "update npm and go packages",
+    "dependency update without a bot account",
+    "check a dependency diff before pushing it",
+    "refuse a diff that touches more than lock files",
+    "renovate without a token"
+  ],
+  "tags": [
+    "npm",
+    "go",
+    "ci",
+    "dependencies",
+    "supply-chain"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "dep-updates",
+  "language": "typescript",
+  "side_effects": "write-local",
+  "dry_run": "--dry-run",
+  "exit_codes": {
+    "0": "done, also when nothing is new",
+    "1": "refused: the checkout is not clean, or the difference holds more than new versions",
+    "2": "usage error",
+    "3": "a program is missing or failed"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "node >= 24",
+    "npm >= 11",
+    "git >= 2.40"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "affected-go-packages",
+      "reason": "selects which tests a change needs; dep-updates writes new package versions and judges the diff"
+    },
+    {
+      "tool": "npm-audit",
+      "reason": "only asks for known holes in a lock file and changes nothing"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-25",
+    "builder": "claude-opus-5-6",
+    "task": "rice-kb:.scratch/rice-ci-v1/issues/rice-weekly-dependency-updates.md"
+  }
+}

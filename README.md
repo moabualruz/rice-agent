@@ -97,6 +97,7 @@ verified. The GitHub repository rename is a coordinator step after this local mi
 | `pre-push-fast` | a pre-push hook should check what a push changes in seconds; CI stays the gate |
 | `affected-go-packages` | CI should test only the Go packages a change can affect, and everything when unsure |
 | `npm-audit` | CI should ask the public registry about a lockfile without sending private package names |
+| `dep-updates` | a repository should get its weekly small package updates without a bot account; it also judges such a diff before a job with write rights pushes it |
 | `security-findings` | a security scan should give one list of findings instead of three reports |
 | `security-issue` | findings of a scheduled scan should stay visible in one GitHub issue without a red run; private repositories only, it refuses others |
 | `host-run` | running a command or script on a configured remote host (fish-safe, stdin bound) |

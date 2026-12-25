@@ -1,0 +1,6 @@
+#!/usr/bin/env node
+import { basename } from 'node:path';
+const word = process.argv[2];
+if (word === '--help' || word === '-h') { console.log('Usage: node-tool <word>\n\nExit codes: 0 success, 2 usage error.'); process.exit(0); }
+if (!word) { console.error('node-tool: missing word'); process.exit(2); }
+console.log(basename(word));
