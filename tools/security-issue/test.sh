@@ -73,6 +73,13 @@ check long-list-says-so 1 "$(jq -r '.[2].body' "$tmp/issues" | grep -c '^and mor
 check same-long-list-says-nothing '' "$(scan true "$many")"
 jq '.[2].body |= sub("npm high package-10000\n"; "") | .[2].body |= sub("\n```\n"; "\nnpm high package-10000\n```\n")' "$tmp/issues" > "$tmp/next"; mv "$tmp/next" "$tmp/issues"
 check list-out-of-order '' "$(scan true "$many")"
+# A second scan keeps its own issue and leaves the first alone.
+second() { ISSUE_TITLE='Lockfiles of another repository' scan "$@"; }
+check own-title-opens-its-own create "$(second true 'npm high x')"
+check own-title-is-used 'Lockfiles of another repository' "$(jq -r '.[3].title' "$tmp/issues")"
+check own-title-closes-only-its-own 'close 4' "$(second true '')"
+check the-first-stays-open true "$(jq -r '.[2].open' "$tmp/issues")"
+check empty-title-is-the-default '' "$(ISSUE_TITLE='' scan true "$many")"
 # Not even a read of the issues, and nothing of the finding in the text.
 for v in PUBLIC '' SOMETHING; do VISIBILITY="$v" check "refuses-visibility '$v'" 'exit 3' "$(VISIBILITY="$v" scan true 'npm high secret-weakness')"; check "asks-nothing-more '$v'" 0 "$(wc -l < "$tmp/calls" | tr -d ' ')"; done
 check refusal-names-no-finding 0 "$(FAKE="$tmp" PATH="$tmp/bin:$PATH" VISIBILITY=PUBLIC COMPLETE=true FINDINGS='npm high secret-weakness' COUNT=1 RUN_URL=https://run GITHUB_REPOSITORY=o/r bash "$tool" 2>&1 | grep -c secret-weakness || true)"
