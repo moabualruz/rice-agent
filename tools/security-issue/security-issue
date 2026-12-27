@@ -6,7 +6,7 @@
 # not finish says nothing about the code: it closes nothing and removes nothing from the list.
 # Only for private repositories: in a public one the list would show everybody an open weakness, so the tool refuses.
 # Env: COMPLETE (true when every scanner finished), FINDINGS (one per line), COUNT (its lines, so that a lost list does not look
-# like a clean scan), RUN_URL, GITHUB_REPOSITORY and, for gh, GH_TOKEN.
+# like a clean scan), RUN_URL, GITHUB_REPOSITORY and, for gh, GH_TOKEN. ISSUE_TITLE is optional: a second scan needs its own.
 set -euo pipefail
 case "$#/${1:-}" in
   0/) dry='' ;;
@@ -25,6 +25,7 @@ advisory instead. Before a repository becomes public, delete its issue: the tool
   --dry-run   print the change instead of making it; the open issues are still read
 
 Environment: COMPLETE, FINDINGS and COUNT (the outputs of security-findings), RUN_URL, GITHUB_REPOSITORY and, for gh, GH_TOKEN.
+ISSUE_TITLE is optional (default "Security scan of main"). The title finds the issue, so a second scan in one repository needs its own.
 
 Exit codes: 0 the issue is up to date, 1 GitHub refused or a variable is missing, 2 usage error,
 3 the repository is not private
@@ -42,7 +43,7 @@ esac
 change() { # what gh issue does, with its arguments
   if [ -n "$dry" ]; then echo "security-issue: would $1 the issue"; else gh issue "$@"; fi
 }
-title='Security scan of main'
+title="${ISSUE_TITLE:-Security scan of main}"
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 gh issue list --repo "$GITHUB_REPOSITORY" --state open --limit 500 --json number,title,body > "$tmp/issues"
