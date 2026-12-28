@@ -10,6 +10,7 @@ DEFAULT_MAX_BYTES=20000
 DEFAULT_WAIT=60
 DEFAULT_GRACE=5
 START_WAIT_TENTHS=100
+LIST_LIMIT=20
 
 usage() {
   cat <<'EOF'
@@ -17,7 +18,7 @@ Usage: job-watch start --name <name> [--dry-run] -- <command> [args...]
        job-watch status <name> [--tail N] [--max-bytes N]
        job-watch wait <name> [--timeout SECONDS] [--tail N] [--max-bytes N]
        job-watch stop <name> [--grace SECONDS] [--dry-run]
-       job-watch list
+       job-watch list [--all]
 
 Runs a command detached in its own process group with stdin from /dev/null and stdout and
 stderr in a log, and records pid, birth (ps lstart), pgid, cmd, log and exit under
@@ -31,6 +32,7 @@ Options:
   --max-bytes N        cap on printed log bytes (status, wait; default 20000)
   --timeout SECONDS    how long wait blocks before exit 4 (default 60; 0 = check once)
   --grace SECONDS      stop: wait this long after SIGTERM before SIGKILL (default 5)
+  --all                list: every job; without it the running ones and the 20 newest
   --dry-run            start, stop: print the plan and change nothing
   -h, --help           show this help
 
@@ -509,22 +511,28 @@ cmd_stop() {
 }
 
 cmd_list() {
-  local root d name code shown=0
-  [ $# -eq 0 ] || die "list takes no arguments"
+  local root name code shown=0 hidden=0 all=0
+  if [ "${1:-}" = --all ]; then all=1; shift; fi
+  [ $# -eq 0 ] || die "list takes only --all"
   root=$(jobs_root)
   printf '%-24s %-8s %-5s %-9s %s\n' NAME STATE EXIT ELAPSED CMD
   if [ -d "$root" ]; then
-    for d in "$root"/*/; do
-      [ -d "$d" ] || continue
-      name=$(basename "$d")
+    # Newest first. A job without an exit file may still run, so it is never left out.
+    while IFS= read -r name; do
+      if [ "$all" -eq 0 ] && [ "$shown" -ge "$LIST_LIMIT" ] && [ -e "$root/$name/exit" ]; then
+        hidden=$((hidden + 1))
+        continue
+      fi
       load_job "$name" || continue
       code=${J_EXIT:--}
       printf '%-24s %-8s %-5s %-9s %.60s\n' "$name" "$STATE" "$code" "$(fmt_elapsed "$(elapsed_s)")" "$J_CMD"
       shown=$((shown + 1))
-    done
+    done < <(ls -1t "$root")
   fi
   if [ "$shown" -eq 0 ]; then
     printf '%s: no jobs under %s\n' "$PROG" "$root" >&2
+  elif [ "$hidden" -gt 0 ]; then
+    printf '%s: %s older ended jobs left out; list --all shows them\n' "$PROG" "$hidden" >&2
   fi
 }
 
