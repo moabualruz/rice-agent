@@ -48,7 +48,7 @@
     "cp -c .*agent-execution",
     "rm -rf .*agent-execution"
   ],
-  "status": "trial",
+  "status": "active",
   "origin": {
     "date": "2026-10-25",
     "builder": "gpt-6-luna",

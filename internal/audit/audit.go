@@ -193,14 +193,18 @@ func run(env *cli.Env) int {
 	}
 
 	failedTests := make([]string, 0)
-	testPassed := make(map[string]bool, len(tools))
+	listed := make([]*manifest.Tool, 0, len(tools))
 	for _, tool := range tools {
-		if !tool.Listed() {
-			continue
+		if tool.Listed() {
+			listed = append(listed, tool)
 		}
-		passed := gates.ToolTestPasses(tool)
-		testPassed[tool.Name] = passed
-		if !passed {
+	}
+	if len(listed) > 0 {
+		fmt.Fprintf(env.Stderr, "rice-agent audit: running the tests of %d tools\n", len(listed))
+	}
+	testPassed := gates.ToolTestsPass(listed)
+	for _, tool := range listed {
+		if !testPassed[tool.Name] {
 			failedTests = append(failedTests, tool.Name)
 		}
 	}

@@ -25,7 +25,7 @@
     "jq >= 1.7"
   ],
   "test": "bash test.sh",
-  "status": "trial",
+  "status": "active",
   "distinct_from": [
     {
       "tool": "skipped-tests",

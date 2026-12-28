@@ -28,7 +28,7 @@
     "gitleaks >= 8.19"
   ],
   "test": "bash test.sh",
-  "status": "trial",
+  "status": "active",
   "distinct_from": [
     {
       "tool": "git-canonical-gate",

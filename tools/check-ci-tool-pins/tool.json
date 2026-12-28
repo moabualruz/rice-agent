@@ -33,7 +33,7 @@
       "reason": "pr-flow polls and lands GitHub pull requests and CI runs; check-ci-tool-pins statically audits workflow files for pinned security scanner release assets"
     }
   ],
-  "status": "trial",
+  "status": "active",
   "origin": {
     "date": "2026-12-22",
     "builder": "claude-opus-5-5",

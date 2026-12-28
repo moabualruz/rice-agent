@@ -39,7 +39,7 @@
     "git >= 2.40"
   ],
   "test": "bash test.sh",
-  "status": "trial",
+  "status": "active",
   "distinct_from": [
     {
       "tool": "affected-go-packages",
