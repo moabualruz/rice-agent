@@ -39,6 +39,20 @@ jobs:
           GOFLAGS= GOBIN="$tools" go install github.com/zricethezav/gitleaks/v8@v8.30.0
           "$tools/gitleaks" git --no-banner --redact
 
+      # Once a week, because nothing else would tell after the last change. The log is public, so it names no finding.
+      - name: Known vulnerabilities in the code that runs
+        if: github.event_name != 'push' && github.event_name != 'pull_request'
+        shell: bash
+        run: |
+          set -euo pipefail
+          GOFLAGS='' GOBIN="$RUNNER_TEMP/tools" go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          status=0; "$RUNNER_TEMP/tools/govulncheck" ./... > /dev/null 2>&1 || status=$?
+          case $status in
+            0) echo 'nothing known' ;;
+            3) echo '::error::Something needs a look. Run: govulncheck ./...'; exit 1 ;;
+            *) echo "::error::The check did not finish (exit $status), so it says nothing."; exit 1 ;;
+          esac
+
   go:
     runs-on: ubuntu-latest
     timeout-minutes: 20
