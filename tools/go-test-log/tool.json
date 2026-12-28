@@ -1,0 +1,53 @@
+{
+  "schema": "tool/v1",
+  "name": "go-test-log",
+  "summary": "Use when CI runs go test -json but the log must stay short.",
+  "intents": [
+    "short log from go test json",
+    "go test json without verbose output",
+    "print only failed go tests"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "go-test-log",
+  "language": "bash",
+  "side_effects": "read",
+  "exit_codes": {
+    "0": "the text is printed",
+    "2": "usage error",
+    "3": "jq is missing"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "jq >= 1.7"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "skipped-tests",
+      "reason": "prints the log while the tests run; skipped-tests judges the events afterwards"
+    },
+    {
+      "tool": "affected-go-packages",
+      "reason": "chooses which packages to test before a run; this prints the log of the run"
+    },
+    {
+      "tool": "pr-flow",
+      "reason": "handles pull requests; this reads test events from standard input and knows no repository"
+    },
+    {
+      "tool": "ratchet",
+      "reason": "holds a measured number to a limit; this prints text and judges nothing"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-28",
+    "builder": "claude-opus-5-6",
+    "task": "rice-kb:.scratch/empty-gates-20261222/issues/08-skipped-tests-invisible.md",
+    "promoted_from": "rice-review scripts/ci-go-tests.sh"
+  }
+}
