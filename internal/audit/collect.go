@@ -14,7 +14,7 @@ import (
 type toolStat struct {
 	tool        *manifest.Tool
 	replaces    []*regexp.Regexp
-	invoke      *regexp.Regexp
+	invoke      invocation
 	inline      int
 	inlineSess  map[string]bool
 	invocations int

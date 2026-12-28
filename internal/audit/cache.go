@@ -17,7 +17,7 @@ import (
 	"github.com/moabualruz/rice-agent/internal/paths"
 )
 
-const cacheSchemaVersion = 1
+const cacheSchemaVersion = 2
 
 // cachedFile stores per-file classified counts, tool names and session metadata.
 // It never stores command text, arguments, outputs or secrets.

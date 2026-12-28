@@ -614,10 +614,15 @@ func TestHermesUnknownToolResultFailsClosed(t *testing.T) {
 	}
 }
 
-func TestFindPatternSupportsRiceAgentAndLegacyAlias(t *testing.T) {
-	for _, command := range []string{"rice-agent find issue", "agent-dry find issue"} {
-		if !findRe.MatchString(command) {
-			t.Errorf("find pattern did not match %q", command)
+func TestCommandUsageSupportsRiceAgentAndLegacyAlias(t *testing.T) {
+	for name, re := range commandUsageRe {
+		for _, program := range []string{"rice-agent", "agent-dry", "~/.local/bin/rice-agent"} {
+			if command := program + " " + string(name) + " issue"; !re.MatchString(command) {
+				t.Errorf("%s is not counted for %q", name, command)
+			}
+		}
+		if command := "my-rice-agent " + string(name); re.MatchString(command) {
+			t.Errorf("%s is counted for %q", name, command)
 		}
 	}
 }
