@@ -236,6 +236,24 @@ else
   bad "list" "$out"
 fi
 
+# more ended jobs than the list shows: the newest and every running one stay
+real_state=$AGENT_DRY_STATE
+AGENT_DRY_STATE="$tmp/many"
+"$TOOL" start --name still-runs -- sleep 60 >/dev/null
+"$TOOL" start --name done-0 -- true >/dev/null
+"$TOOL" wait done-0 --timeout 10 >/dev/null
+for i in {1..24}; do cp -R "$tmp/many/jobs/done-0" "$tmp/many/jobs/done-$i"; touch -t "2601010$((i % 10))$((10 + i))" "$tmp/many/jobs/done-$i"; done
+touch -t 202501010000 "$tmp/many/jobs/still-runs"
+run list
+if [ "$rc" -eq 0 ] && [ "$(wc -l <<<"$out")" -eq 22 ] && grep -q "^done-0 " <<<"$out" && grep -Eq "^still-runs +running" <<<"$out" &&
+  grep -q "5 older ended jobs left out; list --all shows them" <<<"$err"; then ok "list keeps the newest jobs and every running one"; else bad "short list" "$out $err"; fi
+run list --all
+if [ "$rc" -eq 0 ] && [ "$(wc -l <<<"$out")" -eq 27 ] && [ -z "$err" ]; then ok "list --all shows every job"; else bad "list --all" "$out $err"; fi
+run list extra
+if [ "$rc" -eq 2 ]; then ok "list refuses other words"; else bad "list extra" "rc=$rc"; fi
+"$TOOL" stop still-runs >/dev/null
+AGENT_DRY_STATE=$real_state
+
 "$TOOL" stop sleeper >/dev/null
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"

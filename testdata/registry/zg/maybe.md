@@ -1,20 +1,21 @@
-query groups (1):
-Q1 [primary]: bake sourdough bread loaf
-hits: 5
-
-#1 matchedBy=fts+vector score=0.0325 wanted/node-environment-shim.md:1-7
+#1 wanted/node-environment-shim.md:1-7
 heading: node-environment-shim
-1	# node-environment-shim
-trace: query "bake sourdough bread loaf": fts #1, vector #1; fused #1
+  1: # node-environment-shim
+score: 0.0325
+trace: {"recall":[{"path":"fts","route_id":"fts","query":"bake sourdough bread loaf","found":true,"rank":1,"score":0.5,"forced":false,"reason":null},{"path":"vector","route_id":"vector","query":"bake sourdough bread loaf","found":true,"rank":1,"score":0.5,"forced":false,"reason":null}],"fusion":{"rank":1,"score":0.03,"forced":false}}
 
-#2 matchedBy=fts+vector score=0.0320 tool/gone.md:1-7
-trace: query "bake sourdough bread loaf": fts #2, vector #2; fused #2
+#2 tool/gone.md:1-7
+score: 0.0320
+trace: {"recall":[{"path":"fts","route_id":"fts","query":"bake sourdough bread loaf","found":true,"rank":2,"score":0.5,"forced":false,"reason":null},{"path":"vector","route_id":"vector","query":"bake sourdough bread loaf","found":true,"rank":2,"score":0.5,"forced":false,"reason":null}],"fusion":{"rank":2,"score":0.03,"forced":false}}
 
-#3 matchedBy=fts+vector score=0.0318 skill/release-judgment.md:1-7
-trace: query "bake sourdough bread loaf": fts #5, vector #2; fused #3
+#3 skill/release-judgment.md:1-7
+score: 0.0318
+trace: {"recall":[{"path":"fts","route_id":"fts","query":"bake sourdough bread loaf","found":true,"rank":5,"score":0.5,"forced":false,"reason":null},{"path":"vector","route_id":"vector","query":"bake sourdough bread loaf","found":true,"rank":2,"score":0.5,"forced":false,"reason":null}],"fusion":{"rank":3,"score":0.03,"forced":false}}
 
-#4 matchedBy=fts score=0.0161 tool/pr-flow.md:1-7
-trace: query "bake sourdough bread loaf": fts #3; fused #4
+#4 tool/pr-flow.md:1-7
+score: 0.0161
+trace: {"recall":[{"path":"fts","route_id":"fts","query":"bake sourdough bread loaf","found":true,"rank":3,"score":0.5,"forced":false,"reason":null},{"path":"vector","route_id":"vector","query":"bake sourdough bread loaf","found":false,"rank":null,"score":null,"forced":false,"reason":null}],"fusion":{"rank":4,"score":0.03,"forced":false}}
 
-#5 matchedBy=vector score=0.0159 provider/token-meter.md:1-6
-trace: query "bake sourdough bread loaf": vector #4; fused #5
+#5 provider/token-meter.md:1-6
+score: 0.0159
+trace: {"recall":[{"path":"fts","route_id":"fts","query":"bake sourdough bread loaf","found":false,"rank":null,"score":null,"forced":false,"reason":null},{"path":"vector","route_id":"vector","query":"bake sourdough bread loaf","found":true,"rank":4,"score":0.5,"forced":false,"reason":null}],"fusion":{"rank":5,"score":0.03,"forced":false}}

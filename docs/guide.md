@@ -106,8 +106,8 @@ where the consumer already uses it, never Python.
 
 ## Code
 
-- Search the codebase before writing a helper, constant, type or schema, with zvec-grep (`zg query`
-  or its MCP tools for concepts, `zg query --rg` or `rg` for exact names); extend what exists.
+- Search the codebase before writing a helper, constant, type or schema, with zvec-grep (`zg "words"`
+  or its MCP tools for concepts, `zg --rg` or `rg` for exact names); extend what exists.
   rice-agent never indexes project code: zvec-grep owns code search, rice-agent only its registry.
 - Keep one source of truth for every rule, constant, schema and procedure. Generate derived copies
   instead of hand-copying them, and point documents at the owner instead of restating it.
