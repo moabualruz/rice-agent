@@ -96,7 +96,7 @@ verified. The GitHub repository rename is a coordinator step after this local mi
 | `check-no-dashes` | gating staged changes, a range or the tree against em and en dashes |
 | `pre-push-fast` | a pre-push hook should check what a push changes in seconds; CI stays the gate |
 | `affected-go-packages` | CI should test only the Go packages a change can affect, and everything when unsure |
-| `skipped-tests` | CI should fail on a Go test that is newly skipped; it names every skip with its reason |
+| `skipped-tests` | CI should fail on a Go test that is newly skipped; it names every skip with its reason, and proves that a listed test passed in the job that runs it |
 | `go-test-log` | CI should keep the events of `go test -json` and still print a short log that shows only failed tests |
 | `npm-audit` | CI should ask the public registry about a lockfile without sending private package names |
 | `dep-updates` | a repository should get its weekly small package updates without a bot account; it also judges such a diff before a job with write rights pushes it |
