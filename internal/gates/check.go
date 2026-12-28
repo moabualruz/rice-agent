@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/moabualruz/rice-agent/internal/cli"
@@ -108,6 +109,7 @@ var later = []gate{
 }
 
 type checker struct {
+	mu              sync.Mutex // the gates other than G5
 	env             *cli.Env
 	root, toolsDir  string
 	skipUnavailable bool
@@ -172,8 +174,18 @@ func runCheck(env *cli.Env) int {
 		targets = append(targets, target{a, filepath.Join(c.toolsDir, a)})
 	}
 
-	for _, tg := range targets {
-		c.checkTool(tg.label, tg.dir)
+	reports := make([]chan []gateResult, len(targets))
+	slots := make(chan struct{}, parallelTests())
+	for i, tg := range targets {
+		reports[i] = make(chan []gateResult, 1)
+		go func() {
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			reports[i] <- c.examine(tg.dir)
+		}()
+	}
+	for i, tg := range targets {
+		c.report(tg.label, <-reports[i])
 	}
 	if all {
 		c.emit("(repository)", "G4", "static", c.repositoryPython())
@@ -206,29 +218,49 @@ func (c *checker) emit(label, id, name string, r gateResult) {
 	fmt.Fprintln(c.env.Stdout, line)
 }
 
-// checkTool runs G1 to G6 on one tool directory and prints one line per gate.
-func (c *checker) checkTool(label, dir string) {
-	c.tools++
-	failed, incomplete := false, false
+// examine runs G1 to G6 on one tool directory and returns one result per gate. Several tools are examined at once, but
+// only their own tests (G5) really run side by side: the other gates share the registry and take turns.
+func (c *checker) examine(dir string) []gateResult {
+	c.mu.Lock()
 	t, r := c.manifest(dir)
-	c.emit(label, "G1", "manifest", r)
+	c.mu.Unlock()
+	results := []gateResult{r}
 	stoppedBy := ""
 	if r.stops() {
-		failed, stoppedBy = true, "G1"
+		stoppedBy = "G1"
 	}
 	for _, g := range later {
 		if stoppedBy != "" {
-			c.emit(label, g.id, g.name, skippedf("not run: %s failed", stoppedBy))
+			results = append(results, skippedf("not run: %s failed", stoppedBy))
 			continue
 		}
-		r := g.run(c, t)
-		c.emit(label, g.id, g.name, r)
-		if r.unavailable {
-			incomplete = true
+		if g.id == "G5" {
+			r = g.run(c, t)
+		} else {
+			c.mu.Lock()
+			r = g.run(c, t)
+			c.mu.Unlock()
 		}
+		results = append(results, r)
 		if r.stops() {
-			failed, stoppedBy = true, g.id
+			stoppedBy = g.id
 		}
+	}
+	return results
+}
+
+// report prints one line per gate of a tool and counts the tool.
+func (c *checker) report(label string, results []gateResult) {
+	c.tools++
+	failed, incomplete := false, false
+	for i, r := range results {
+		id, name := "G1", "manifest"
+		if i > 0 {
+			id, name = later[i-1].id, later[i-1].name
+			incomplete = incomplete || r.unavailable
+		}
+		c.emit(label, id, name, r)
+		failed = failed || r.stops()
 	}
 	switch {
 	case failed:
