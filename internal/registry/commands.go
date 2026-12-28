@@ -72,12 +72,12 @@ removes cards whose entry is gone.
 Options:
   --rebuild   rebuild even when the cache is fresh
   --semantic  create or refresh the zvec-grep index of the corpus:
-              zg index <corpus> --mode direct --embedding <config semantic.embedding,
+              zg --index <corpus> --mode direct --embedding <config semantic.embedding,
               default local/potion-code-16m-v2>. Only this flag creates that index; once it
               exists, later rebuilds refresh it incrementally.
 
 Exit codes: 0 index fresh or rebuilt, 2 usage error, 3 unreadable root or index, index not
-writable, or --semantic without zg or with a failed zg index.
+writable, or --semantic without zg or with a failed zg --index.
 Example: rice-agent index --semantic
 `
 
@@ -580,20 +580,26 @@ func (ix *Index) indexSemantic(env *cli.Env, rebuild bool) int {
 	}
 	// A new index is built directly; an existing one goes through --mode auto, because a zvec-grep
 	// server that has served the corpus holds its write lease (see refreshCorpus).
-	args := []string{"index", dir, "--mode", "auto"}
+	args := []string{"--index", dir, "--mode", "auto"}
 	verb := "refreshed"
 	switch {
 	case !semanticIndexed(dir):
-		args, verb = []string{"index", dir, "--mode", "direct", "--embedding", model}, "created"
+		args, verb = []string{"--index", dir, "--mode", "direct", "--embedding", model}, "created"
 	case rebuild:
 		args, verb = append(args, "--rebuild", "--embedding", model), "rebuilt"
 	}
 	start := time.Now()
-	if _, _, err := runZg(zg, dir, indexTimeout, args...); err != nil {
+	_, _, err = runZg(zg, dir, indexTimeout, args...)
+	if err != nil && verb == "refreshed" && strings.Contains(err.Error(), "--rebuild") {
+		// An index of an older zg cannot be read any more. It holds only the cards, so build it again.
+		args, verb = append(args, "--rebuild", "--embedding", model), "rebuilt"
+		_, _, err = runZg(zg, dir, indexTimeout, args...)
+	}
+	if err != nil {
 		return cli.Envf(env, "index: semantic index: %v", err)
 	}
 	if !semanticIndexed(dir) {
-		return cli.Envf(env, "index: zg index finished but %s has no %s", ix.tilde(dir), zvecIndexDir)
+		return cli.Envf(env, "index: zg --index finished but %s has no %s", ix.tilde(dir), zvecIndexDir)
 	}
 	clearPending(dir)
 	fmt.Fprintf(env.Stdout, "semantic index %s: %d cards at %s in %.1fs (zg %s)\n",

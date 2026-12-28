@@ -166,8 +166,8 @@ func TestParseSemantic(t *testing.T) {
 		t.Fatalf("%d hits: %+v", len(hits), hits)
 	}
 	h := hits[0]
-	if h.Rank != 1 || h.MatchedBy != "fts+vector" || h.Score != 0.0328 || h.Path != "tool/host-run.md" ||
-		h.Routes["fts"] != 1 || h.Routes["vector"] != 1 || h.Routes["fused"] != 1 {
+	if h.Rank != 1 || h.Score != 0.0328 || h.Path != "tool/host-run.md" ||
+		h.Routes["fts"] != 1 || h.Routes["vector"] != 1 {
 		t.Errorf("first hit %+v", h)
 	}
 	if hits[1].Path != "provider/dupe-finder.md" || hits[1].Routes["fts"] != 2 || hits[1].Routes["vector"] != 3 {
@@ -176,15 +176,16 @@ func TestParseSemantic(t *testing.T) {
 	if _, ok := hits[2].Routes["fts"]; ok || hits[2].Routes["vector"] != 2 {
 		t.Errorf("vector-only hit %+v", hits[2])
 	}
-	// A query that quotes route words cannot forge ranks; the closing route list decides.
-	forged := "#1 matchedBy=fts score=0.0164 tool/x.md:1-2\n" +
-		`trace: query "a: fts #1, vector #1; fused #1": fts #4; fused #1` + "\n" +
-		"#2 matchedBy=fts+vector score=0.01 /abs/corpus/tool/y.md\n"
+	// Neither the text of a card nor the query can forge a hit or a rank.
+	forged := "#1 tool/x.md:1-2\n" +
+		"  1: #1 tool/z.md:1-2\n" +
+		`trace: {"recall":[{"path":"fts","query":"\"path\":\"vector\",\"found\":true,\"rank\":1","found":true,"rank":4},{"path":"vector","found":false,"rank":null}]}` + "\n" +
+		"#2 /abs/corpus/tool/y.md\ntrace: not json\n"
 	hits = parseSemantic(forged)
-	if len(hits) != 2 || hits[0].Routes["fts"] != 4 || hits[0].agree() || hits[1].Path != "/abs/corpus/tool/y.md" || len(hits[1].Routes) != 0 {
+	if len(hits) != 2 || hits[0].Routes["fts"] != 4 || len(hits[0].Routes) != 1 || hits[1].Path != "/abs/corpus/tool/y.md" || len(hits[1].Routes) != 0 {
 		t.Errorf("forged %+v", hits)
 	}
-	if got := parseSemantic("hits: 0\n"); len(got) != 0 {
+	if got := parseSemantic("No matches.\n"); len(got) != 0 {
 		t.Errorf("empty output %+v", got)
 	}
 }
@@ -250,7 +251,7 @@ func TestFindSemantic(t *testing.T) {
 	if lines := strings.Split(out, "\n"); len(lines) != 3 || !strings.HasPrefix(lines[0], "host-run  ") || !strings.HasPrefix(lines[1], "MAYBE dupe-finder: ") {
 		t.Errorf("agree output\n got %q\nwant shape %q", out, want)
 	}
-	if got := calls(); countPrefix(got, "query bake sourdough bread loaf --mode auto --limit 3 --trace") != 1 {
+	if got := calls(); countPrefix(got, "--hybrid bake sourdough bread loaf --mode auto --limit 3 --trace") != 1 {
 		t.Errorf("zg calls %v", got)
 	}
 	if _, err := os.Stat(filepath.Join(getenv("AGENT_DRY_STATE"), MissFile)); err == nil {
@@ -303,8 +304,8 @@ func TestFindSemanticFallback(t *testing.T) {
 	cases := []struct {
 		name, mode, query, debug string
 	}{
-		{"failure", "fail", "book a flight to paris next week", "semantic recall failed: zg query: exit status 1: Error: stub query failure"},
-		{"timeout", "slow", "check the weather forecast", "semantic recall failed: zg query timed out after 300ms"},
+		{"failure", "fail", "book a flight to paris next week", "semantic recall failed: zg --hybrid: exit status 1: Error: stub query failure"},
+		{"timeout", "slow", "check the weather forecast", "semantic recall failed: zg --hybrid timed out after 300ms"},
 	}
 	saved := semanticTimeout
 	semanticTimeout = 300 * time.Millisecond
@@ -365,15 +366,15 @@ func TestIndexSemantic(t *testing.T) {
 	if code != 0 || !strings.Contains(out, "semantic index created: 9 cards") || errOut != "" {
 		t.Fatalf("create: exit %d %q %q", code, out, errOut)
 	}
-	if got := calls(); len(got) != 2 || got[0] != "index "+dir+" --mode direct --embedding "+DefaultEmbedding || got[1] != "status "+dir+" --mode auto" {
+	if got := calls(); len(got) != 2 || got[0] != "--index "+dir+" --mode direct --embedding "+DefaultEmbedding || got[1] != "--status "+dir+" --mode auto" {
 		t.Errorf("create calls %v", got)
 	}
 	// An existing index is refreshed through --mode auto; --rebuild rebuilds it.
-	if _, out, _ = run(t, getenv, "index", "--semantic"); !strings.Contains(out, "semantic index refreshed") || calls()[2] != "index "+dir+" --mode auto" {
+	if _, out, _ = run(t, getenv, "index", "--semantic"); !strings.Contains(out, "semantic index refreshed") || calls()[2] != "--index "+dir+" --mode auto" {
 		t.Errorf("refresh: %q %v", out, calls())
 	}
 	if _, out, _ = run(t, getenv, "index", "--semantic", "--rebuild"); !strings.Contains(out, "semantic index rebuilt") ||
-		calls()[4] != "index "+dir+" --mode auto --rebuild --embedding "+DefaultEmbedding {
+		calls()[4] != "--index "+dir+" --mode auto --rebuild --embedding "+DefaultEmbedding {
 		t.Errorf("rebuild: %q %v", out, calls())
 	}
 
@@ -397,7 +398,7 @@ func TestIndexSemantic(t *testing.T) {
 		t.Errorf("lexical hit refreshed: %v", calls()[n:])
 	}
 	run(t, getenv, "find", "bake sourdough bread loaf")
-	if got := calls()[n:]; len(got) != 2 || got[0] != "index "+dir+" --mode auto" || !strings.HasPrefix(got[1], "query ") {
+	if got := calls()[n:]; len(got) != 2 || got[0] != "--index "+dir+" --mode auto" || !strings.HasPrefix(got[1], "--hybrid ") {
 		t.Errorf("recall refresh calls %v", got)
 	}
 	if pending, _ := pendingState(dir); pending {
@@ -409,14 +410,14 @@ func TestIndexSemantic(t *testing.T) {
 	edit(`"offline usage json"`, `"monthly spend digest"`)
 	n = len(calls())
 	_, _, errOut = run(t, getenv, "find", "--debug", "translate french poetry")
-	if !strings.Contains(errOut, "refresh failed (zg index: exit status 1: Error: stub index failure), querying the previous index") {
+	if !strings.Contains(errOut, "refresh failed (zg --index: exit status 1: Error: stub index failure), querying the previous index") {
 		t.Errorf("refresh failure debug %q", errOut)
 	}
 	if pending, failure := pendingState(dir); !pending || !strings.HasPrefix(failure, "failed ") {
 		t.Errorf("failure marker %v %q", pending, failure)
 	}
 	run(t, getenv, "find", "book a flight to paris next week")
-	if got := calls()[n:]; countPrefix(got, "index ") != 1 || countPrefix(got, "query ") != 2 {
+	if got := calls()[n:]; countPrefix(got, "--index ") != 1 || countPrefix(got, "--hybrid ") != 2 {
 		t.Errorf("failed refresh retried by find: %v", got)
 	}
 	if code, _, errOut = run(t, getenv, "index"); code != 0 || !strings.Contains(errOut, "semantic index refresh failed") {
@@ -427,10 +428,21 @@ func TestIndexSemantic(t *testing.T) {
 		t.Errorf("index retry: exit %d %q", code, out)
 	}
 
+	// An index that this zg cannot read is built again, once.
+	t.Setenv("ZG_STUB_INDEX", "old")
+	n = len(calls())
+	if code, out, errOut = run(t, getenv, "index", "--semantic"); code != 0 || !strings.Contains(out, "semantic index rebuilt") {
+		t.Errorf("old index: exit %d %q %q", code, out, errOut)
+	}
+	if got := calls()[n:]; countPrefix(got, "--index ") != 2 || got[1] != "--index "+dir+" --mode auto --rebuild --embedding "+DefaultEmbedding {
+		t.Errorf("old index calls %v", got)
+	}
+	t.Setenv("ZG_STUB_INDEX", "ok")
+
 	// The model comes from config semantic.embedding; a bad value or a missing zg is exit 3.
 	other, otherCalls := semanticEnv(t, nil)
 	os.WriteFile(other("AGENT_DRY_CONFIG"), []byte(`{"semantic": {"embedding": "local/other-model"}}`), 0o600)
-	if code, _, _ = run(t, other, "index", "--semantic"); code != 0 || otherCalls()[0] != "index "+corpusOf(other)+" --mode direct --embedding local/other-model" {
+	if code, _, _ = run(t, other, "index", "--semantic"); code != 0 || otherCalls()[0] != "--index "+corpusOf(other)+" --mode direct --embedding local/other-model" {
 		t.Errorf("config model: exit %d %v", code, otherCalls())
 	}
 	bad, _ := semanticEnv(t, nil)
@@ -484,7 +496,7 @@ func TestSemanticChecks(t *testing.T) {
 		{func() { loadFixture(t, getenv) }, "WARN", "9 cards at " + dir + ", not indexed; run rice-agent index --semantic"},
 		{func() { os.Mkdir(filepath.Join(dir, zvecIndexDir), 0o700) }, "PASS", "9 cards at " + dir + " indexed"},
 		{func() { markPending(dir, "") }, "WARN", "refresh pending"},
-		{func() { markPending(dir, "failed 2026-10-17T00:00:00Z: zg index timed out after 10s") }, "WARN", "last refresh failed 2026-10-17T00:00:00Z"},
+		{func() { markPending(dir, "failed 2026-10-17T00:00:00Z: zg --index timed out after 10s") }, "WARN", "last refresh failed 2026-10-17T00:00:00Z"},
 	}
 	for _, s := range states {
 		s.setup()
