@@ -225,6 +225,16 @@ run --list "$tmp/spacedlist" "$tmp/spaced"
 check 'a wrong root leaves the paths' '1' "$code"
 cd "$tmp"
 
+# A root behind a link: the report can name the folder either way.
+ln -s "$tmp" "$tmp/link"
+real="$(pwd -P)"
+report "$(issue G304 MEDIUM HIGH "$real/internal/a.go" 10 "10: f, err := os.Open(path)")" > physical
+run --root "$tmp/link" --list list physical
+check "a report with the resolved path of a linked root" "0" "$code"
+report "$(issue G304 MEDIUM HIGH "$tmp/link/internal/a.go" 10 "10: f, err := os.Open(path)")" > linked
+run --root "$tmp/link" --list list linked
+check "a report with the written path of a linked root" "0" "$code"
+
 # jq is missing.
 mkdir nojq
 for c in bash cat grep sed awk cmp; do ln -s "$(command -v $c)" "nojq/$c"; done
