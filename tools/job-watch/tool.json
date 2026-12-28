@@ -49,7 +49,7 @@
     "\\bkill\\s+-0\\s+",
     "(?m)\\bnohup\\s+\\S[^\\n]*[^&\\n]&\\s*(?:$|;|\\))"
   ],
-  "status": "trial",
+  "status": "active",
   "origin": {
     "date": "2026-10-17",
     "builder": "claude-opus-5-5",

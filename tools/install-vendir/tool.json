@@ -30,7 +30,7 @@
     "uname"
   ],
   "test": "bash test.sh",
-  "status": "trial",
+  "status": "active",
   "origin": {
     "date": "2026-10-18",
     "builder": "claude-opus-5-5",

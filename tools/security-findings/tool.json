@@ -25,7 +25,7 @@
     "awk"
   ],
   "test": "bash test.sh",
-  "status": "trial",
+  "status": "active",
   "distinct_from": [
     {
       "tool": "security-issue",

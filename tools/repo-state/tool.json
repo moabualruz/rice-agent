@@ -39,7 +39,7 @@
     "git rev-list --left-right --count",
     "git worktree list\\s*\\|\\s*wc"
   ],
-  "status": "trial",
+  "status": "active",
   "origin": {
     "date": "2026-10-17",
     "builder": "claude-opus-5-5",
