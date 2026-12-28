@@ -349,6 +349,10 @@ expect_jq "curl timeout is recorded" '.[0].evidence.scorecard.missing == "timeou
 expect_jq "network error is recorded" '.[0].evidence.depsdev_project.missing == "network error: curl exit 6 (api.deps.dev)"'
 if [ "${elapsed}" -le 4 ]; then ok "timeout bounds the run (${elapsed}s)"; else bad "timeout bounds the run (${elapsed}s)"; fi
 
+run ast-grep/ast-grep
+expect_rc "one repository exits 0" 0
+if grep -q Terminated <<<"${ERR}"; then bad "the watcher ends without a message"; else ok "the watcher ends without a message"; fi
+
 run leaky/repo --json
 expect_rc "GitHub server error exits 3" 3
 expect_jq "server error is recorded with a redacted message" '.[0].evidence.stars.missing == "GitHub HTTP 500: Server Error near [redacted]"'

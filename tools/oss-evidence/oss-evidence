@@ -397,6 +397,7 @@ bounded() {
   watcher=$!
   wait "${pid}" || rc=$?
   kill "${watcher}" 2>/dev/null || true
+  wait "${watcher}" 2>/dev/null || true # else bash 5 prints "Terminated" and the code of the watcher
   if [ "${rc}" -ne 0 ] && [ -e "${out}.timedout" ]; then return 124; fi
   return "${rc}"
 }
