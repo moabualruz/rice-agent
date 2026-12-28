@@ -34,7 +34,7 @@ func TestToolTestsRunSideBySide(t *testing.T) {
 func TestToolTestsReceiveSignalsInTheBackground(t *testing.T) {
 	signal.Ignore(syscall.SIGINT, syscall.SIGQUIT)
 	defer signal.Reset(syscall.SIGINT, syscall.SIGQUIT)
-	test := `for s in INT QUIT; do bash -c "kill -$s \$\$; exit 0" && exit 1; done; exit 0`
+	test := `for s in INT QUIT; do bash -c "trap 'exit 3' $s; kill -$s \$\$; exit 0"; [ $? -eq 3 ] || exit 1; done`
 	if got := ToolTestsPass([]*manifest.Tool{{Name: "a", Dir: t.TempDir(), Test: test}}); !got["a"] {
 		t.Error("the test of a tool did not receive SIGINT and SIGQUIT")
 	}
