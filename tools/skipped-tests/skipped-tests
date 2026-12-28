@@ -6,7 +6,7 @@
 set -euo pipefail
 usage() {
   cat <<'EOF'
-Usage: skipped-tests [--module PATH] --list FILE EVENTS...
+Usage: skipped-tests [--module PATH] [--passed GROUP] --list FILE EVENTS...
 
 Name every Go test that was skipped, with its reason, and fail when FILE does not name one of them.
 EVENTS are the files written by go test -json, one for each part of a split run.
@@ -20,22 +20,25 @@ The report also goes to GITHUB_STEP_SUMMARY when that is set.
 
   --list FILE     the tests that may be skipped
   --module PATH   module path that the list leaves out; default: the module of ./go.mod
+  --passed GROUP  for the job that runs what the others skip: each test under a comment of FILE that begins with GROUP,
+                  up to the next comment, must have passed in EVENTS, so the list cannot name a job that does not run it
 
-Exit codes: 0 every skip is on the list, 1 a skip is not on the list, 2 usage error, 3 jq is missing or a file is not
-usable: absent, no events of a test run, cut off before the result of a package, or a list with a line that names no test
+Exit codes: 0 every skip is on the list, 1 a skip is not on the list or a test of GROUP did not pass, 2 usage error,
+3 jq is missing or a file is not usable: absent, no events of a test run, cut off before the result of a package, a list
+with a line that names no test, or a list without GROUP
 
 Example: skipped-tests --list .github/skipped-tests.txt "$RUNNER_TEMP/tests.json"
 EOF
 }
 wrong() { echo "skipped-tests: $1" >&2; exit 2; }
 unusable() { echo "skipped-tests: $1" >&2; exit 3; }
-list='' module=''
+list='' module='' group=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h | --help) usage; exit 0 ;;
-    --list | --module)
+    --list | --module | --passed)
       if [ "$#" -lt 2 ] || [ -z "$2" ]; then wrong "$1 needs a value"; fi
-      if [ "$1" = --list ]; then list="$2"; else module="$2"; fi
+      case "$1" in --list) list="$2" ;; --module) module="$2" ;; --passed) group="$2" ;; esac
       shift 2 ;;
     --) shift; break ;;
     -*) wrong "unknown option $1" ;;
@@ -65,29 +68,40 @@ if [ -z "$module" ]; then
   module="$(awk '$1 == "module" { gsub(/"/, "", $2); print $2; exit }' go.mod)"
   [ -n "$module" ] || unusable 'go.mod names no module'
 fi
-result="$(jq -cn --rawfile list "$list" --arg own "$module" '
+result="$(jq -cn --rawfile list "$list" --arg own "$module" --arg group "$group" '
   def short: if . == $own then "." else ltrimstr($own + "/") end;
   ($list | split("\n") | map(select(test("^(#|[[:space:]]*$)") | not)) | unique) as $known
-  | reduce (inputs | select(type == "object" and .Package != null)) as $e ({why: {}, skipped: {}, ran: {}};
+  | (reduce ($list | split("\n"))[] as $line ({names: []};
+      if $line | startswith("#") then .inside = (($line | startswith("# " + $group)) or (.inside and .comment)) | .comment = true
+      else .comment = false | if .inside and ($line | test("[^[:space:]]")) then .names += [$line] else . end end)
+    | if $group == "" then [] else .names end) as $wanted
+  | reduce (inputs | select(type == "object" and .Package != null)) as $e ({why: {}, skipped: {}, ran: {}, passed: {}};
       if $e.Test == null then . else (($e.Package | short) + " " + $e.Test) as $name
         | if $e.Action == "skip" then .skipped[$name] = true
-          elif $e.Action == "pass" or $e.Action == "fail" then .ran[$name] = true | del(.why[$name])
+          elif $e.Action == "pass" or $e.Action == "fail" then .ran[$name] = true | del(.why[$name]) | if $e.Action == "pass" then .passed[$name] = true else . end
           elif $e.Action == "output" and ($e.Output // "" | test("^ +[^ ]+_test\\.go:[0-9]+: ")) then
             .why[$name] = ($e.Output | gsub("^ +|\\s+$"; ""))
           else . end end)
   | . as $all | (.skipped | keys) as $skipped
-  | {new: ($skipped - $known), ran: [$known[] | select($all.ran[.] and ($all.skipped[.] | not))],
+  | {new: ($skipped - $known), wanted: ($wanted | length), missing: ($wanted - (.passed | keys)), ran: [$known[] | select($all.ran[.] and ($all.skipped[.] | not))],
      skipped: [$skipped[] | {name: ., why: ($all.why[.] // "no reason given")}]}' "$@" 2> /dev/null)" ||
   unusable 'the events cannot be read as the output of go test -json'
-report="$(jq -r --arg list "$list" '
+if [ -n "$group" ]; then
+  wanted="$(jq -r .wanted <<< "$result")" || unusable 'jq failed'
+  [ "$wanted" != 0 ] || unusable "$list has no test under a comment that begins with: $group"
+fi
+report="$(jq -r --arg list "$list" --arg group "$group" '
   "Skipped tests: \(.skipped | length)", (.skipped[] | "- \(.name) (\(.why))"),
   (if .ran == [] then empty else "", "On the list, but they ran here:", (.ran[] | "- " + .) end),
-  (if .new == [] then empty else "", "Not named in \($list):", (.new[] | "- " + .) end)' <<< "$result")" || unusable 'jq failed'
-new="$(jq -r '.new | join(", ")' <<< "$result")" || unusable 'jq failed'
-count="$(jq -r '.new | length' <<< "$result")" || unusable 'jq failed'
+  (if .new == [] then empty else "", "Not named in \($list):", (.new[] | "- " + .) end),
+  (if $group == "" then empty else "", "\($group): \(.wanted - (.missing | length)) of \(.wanted) passed here", (.missing[] | "- did not pass: " + .) end)' <<< "$result")" || unusable 'jq failed'
+problems="$(jq -r --arg list "$list" --arg group "$group" '
+  (if .new == [] then empty else "Skipped, but not named in \($list): " + (.new | join(", ")) end),
+  (if .missing == [] then empty else "\($group): did not pass here: " + (.missing | join(", ")) end)' <<< "$result")" || unusable 'jq failed'
 printf '%s\n' "$report"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n' "$report" >> "$GITHUB_STEP_SUMMARY"; fi
-if [ "$count" = 0 ]; then exit 0; fi
-message="Skipped, but not named in $list: $new"
-if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::error::$message"; else echo "skipped-tests: $message" >&2; fi
+if [ -z "$problems" ]; then exit 0; fi
+while IFS= read -r message; do
+  if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::error::$message"; else echo "skipped-tests: $message" >&2; fi
+done <<< "$problems"
 exit 1

@@ -6,7 +6,8 @@
     "list skipped go tests",
     "fail on a new skipped test",
     "which tests did not run in ci",
-    "allowlist for skipped tests"
+    "allowlist for skipped tests",
+    "prove that a listed test runs in another job"
   ],
   "kind": "script",
   "scope": "global",
@@ -15,7 +16,7 @@
   "side_effects": "read",
   "exit_codes": {
     "0": "every skipped test is on the list",
-    "1": "a skipped test is not on the list",
+    "1": "a skipped test is not on the list, or a test of the named group did not pass",
     "2": "usage error",
     "3": "jq is missing or a file is not usable"
   },

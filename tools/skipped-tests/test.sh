@@ -68,11 +68,25 @@ exec "$REAL_JQ" "$@"
 JQ
 chmod +x dies/jq
 for at in 1 2 3 4 5 6; do
-  echo 0 > calls; code=0; CALLS="$tmp/calls" DIES_AT=$at PATH="$tmp/dies:$PATH" bash "$tool" --list list new > /dev/null 2>&1 || code=$?
+  echo 0 > calls; code=0; CALLS="$tmp/calls" DIES_AT=$at PATH="$tmp/dies:$PATH" bash "$tool" --passed "Need Docker" --list list new > /dev/null 2>&1 || code=$?
   if [ "$(cat calls)" -lt "$at" ]; then break; fi
   check "jq fails at call $at" 3 "$code"
 done
 check 'every call of jq was tried' 5 "$((at - 1))"
+{ printf '# Mac only.\n\ninternal/a TestMac\n\n# Need Docker. The job containers runs them.\n# Two lines of comment.\ninternal/a TestDocker\n\ninternal/a TestCases/small\n# By hand.\ninternal/a TestHand\n'; } > groups
+{ event pass internal/a TestDocker; event pass internal/a TestCases/small; event skip internal/a TestMac; } > e; run --passed 'Need Docker' --list groups e
+check 'the whole group passed' 0 "$code"
+check 'the group is counted' yes "$(has 'Need Docker: 2 of 2 passed here')"
+event pass internal/a TestDocker > e; run --passed 'Need Docker' --list groups e
+check 'a test of the group did not run' 1 "$code"
+check 'it is named, and no other' 'skipped-tests: Need Docker: did not pass here: internal/a TestCases/small' "$(tail -1 <<< "$out")"
+event skip internal/a TestCases/small > e2; run --passed 'Need Docker' --list groups e e2; check 'a test of the group was skipped' 1 "$code"
+event pass internal/a TestCases/small > e3; run --passed 'Need Docker' --list groups e e2 e3; check 'skipped in one part, passed in another' 0 "$code"
+event fail internal/a TestCases/small > e3; run --passed 'Need Docker' --list groups e e3; check 'a test of the group failed' 1 "$code"
+event skip internal/b TestNew > e2; run --passed 'Need Docker' --list groups e e2
+check 'both problems are named' $'skipped-tests: Skipped, but not named in groups: internal/b TestNew\nskipped-tests: Need Docker: did not pass here: internal/a TestCases/small' "$(tail -2 <<< "$out")"
+run --passed 'Need PostgreSQL' --list groups e; check 'a group that the list does not have' 3 "$code"
+run --passed '' --list groups e; check 'an empty group' 2 "$code"
 echo 'internal/a TestDocker needs Docker' > prose; run --list prose listed; check 'a list line that names no test' 3 "$code"
 mkdir nojq; for c in bash cat grep awk; do ln -s "$(command -v $c)" "nojq/$c"; done
 code=0; PATH="$tmp/nojq" bash "$tool" --list list listed > /dev/null 2>&1 || code=$?; check 'no jq' 3 "$code"
