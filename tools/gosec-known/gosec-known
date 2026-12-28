@@ -106,7 +106,7 @@ state="$(jq -r '
 rc=0
 out="$(jq -r --slurpfile list "$list" --arg r1 "$r1" --arg r2 "$r2" --argjson update "$upd" '
   def text: [splits("\n") | sub("^ *[0-9]+: ?"; "") | gsub("[ \t]+"; " ") | ltrimstr(" ") | rtrimstr(" ") | select(. != "")] | join("\n");
-  def rel: ltrimstr($r1 + "/") | ltrimstr($r2 + "/");
+  def rel: if startswith($r2 + "/") then ltrimstr($r2 + "/") else ltrimstr($r1 + "/") end;
   def key: [.rule, .severity, .file, .code];
   [.Issues[] | {
     rule: (.rule_id // ""),

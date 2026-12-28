@@ -2,7 +2,7 @@
 # Tests for gosec-known, on made-up reports and lists.
 set -euo pipefail
 tool="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gosec-known"
-tmp="$(mktemp -d)"
+tmp="$(cd -- "$(mktemp -d)" && pwd -P)" # one spelling, so that every machine tests the same
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
 fail=0
