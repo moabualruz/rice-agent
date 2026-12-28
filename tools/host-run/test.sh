@@ -54,7 +54,7 @@ case "$target" in
   *fish*)
     # fish login shell fixture: real fish when installed, otherwise reject any syntax that
     # fish parses differently from POSIX shells before running the command.
-    if command -v fish >/dev/null 2>&1; then
+    if fish -c true >/dev/null 2>&1; then
       exec fish -c "$remote"
     fi
     case "$remote" in
