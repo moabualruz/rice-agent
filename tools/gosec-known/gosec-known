@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# gosec-known --list FILE REPORT.json: split a gosec report into new findings and known ones.
+# Canonical home: rice-agent tools/gosec-known. Repositories vendor this file unchanged.
+# A person judges each gosec finding once and keeps it in the reviewed list FILE. A new finding must be seen, a
+# known one is only counted, and a list entry that no longer matches is named. The key is rule, severity, file and
+# the text of the finding without line numbers, so moved code stays known and a second equal finding in a file is
+# new. Source text is a key and is never printed in normal output.
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: gosec-known [--root DIR] --list FILE REPORT.json
+       gosec-known [--root DIR] --list FILE --update REPORT.json
+
+Split the JSON report of a gosec scan into new findings and known ones, from a reviewed list.
+A new finding must be seen; a known one is only counted; a list entry that no longer matches is named.
+REPORT.json is the output of gosec -fmt=json. FILE holds the reviewed findings:
+{"findings":[{"rule":"G304","severity":"MEDIUM","file":"internal/a.go","code":"...","count":1,"reason":"..."}]}
+A finding is known only when rule, severity, file and code are equal, so an entry for MEDIUM never covers a HIGH
+one and a finding whose severity goes up is new. --root DIR is the folder that the file paths of the report start
+with; default: the current folder. --update prints a new list for this report as JSON, keeping the reasons of
+entries that still match and an empty reason for new ones; FILE is never written.
+Normal output: each new finding as SEVERITY CONFIDENCE RULE file:line, then one STALE line per rule and file,
+then known: N when N is above 0. Source text is never printed in normal output.
+
+Exit codes: 0 nothing new and nothing stale, or the new list printed with --update
+1 new findings or stale entries
+2 usage error
+3 jq is missing or the report or the list cannot be used
+
+Example: gosec-known --list .gosec-known.json gosec.json
+EOF
+}
+wrong() { echo "gosec-known: $1" >&2; exit 2; }
+unusable() { echo "gosec-known: $1" >&2; exit 3; }
+
+list='' root='' update=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h | --help) usage; exit 0 ;;
+    --list | --root)
+      if [ "$#" -lt 2 ] || [ -z "$2" ]; then wrong "$1 needs a value"; fi
+      case "$1" in --list) list="$2" ;; --root) root="$2" ;; esac
+      shift 2 ;;
+    --update) update=1; shift ;;
+    --) shift; break ;;
+    -*) wrong "unknown option $1" ;;
+    *) break ;;
+  esac
+done
+[ -n "$list" ] || wrong 'name the list with --list'
+if [ "$#" -eq 0 ]; then wrong 'name the report'; fi
+if [ "$#" -gt 1 ]; then wrong "unexpected argument $2"; fi
+report="$1"
+command -v jq > /dev/null || unusable 'jq is not installed'
+[ -f "$list" ] || unusable "no list $list"
+[ -f "$report" ] || unusable "no report $report"
+upd=false
+if [ "$update" -eq 1 ]; then upd=true; fi
+# A report names absolute paths, with or without the links of the folder resolved.
+root="${root:-.}"
+r1="$(cd -- "$root" 2> /dev/null && pwd -P)" || r1="$root"
+r2="$(cd -- "$root" 2> /dev/null && pwd -L)" || r2="$root"
+
+# The list must be whole before the report is read: every entry names rule, severity, file, code, count and reason.
+status="$(jq -r --argjson update "$upd" '
+  def key: [.rule, .severity, .file, .code];
+  def problem:
+    if type != "object" then "a list entry is not an object"
+    elif (.rule | type) != "string" or (.severity | type) != "string"
+      or (.file | type) != "string" or (.code | type) != "string"
+    then "a list entry misses rule, severity, file or code"
+    elif ($update | not) and ((.reason | type) != "string" or .reason == "")
+    then "a list entry has an empty or missing reason"
+    elif (.count | type) != "number"
+    then "a list entry has a count below 1 or not a whole number"
+    elif (.count | floor) != .count or (.count | floor) < 1
+    then "a list entry has a count below 1 or not a whole number"
+    elif (.file | startswith("/")) or (.file | split("/") | any(. == ".."))
+    then "a list entry has an absolute or .. file path"
+    else empty end;
+  if type != "object" then "the list is not a JSON object"
+  elif (.findings | type) != "array" then "the list has no findings array"
+  else
+    ([.findings[] | problem]) as $probs
+    | if ($probs | length) > 0 then $probs[0]
+      else
+        ([.findings[] | key | tojson]) as $keys
+        | if ($keys | unique | length) != ($keys | length) then "the list holds the same key twice" else "ok" end
+      end
+  end' "$list" 2> /dev/null)" || status=''
+[ "$status" = ok ] || unusable "${status:-the list is not JSON}"
+
+# The report must be a gosec report: an Issues list, a Golang errors object that is empty, and a file count above 0.
+state="$(jq -r '
+  if type != "object" then "the report is not a JSON object"
+  elif (.Issues | type) != "array" then "the report has no Issues list"
+  elif (.["Golang errors"] | type) != "object" then "the report has no Golang errors object"
+  elif (.["Golang errors"] | length) > 0 then "the report holds Golang errors"
+  elif (.Stats | type) != "object" then "the report has no usable Stats.files"
+  elif (.Stats.files | type) != "number" or (.Stats.files < 1)
+  then "the report has no usable Stats.files"
+  else "ok" end' "$report" 2> /dev/null)" || state=''
+[ "$state" = ok ] || unusable "${state:-the report is not JSON}"
+
+rc=0
+out="$(jq -r --slurpfile list "$list" --arg r1 "$r1" --arg r2 "$r2" --argjson update "$upd" '
+  def text: [splits("\n") | sub("^ *[0-9]+: ?"; "") | gsub("[ \t]+"; " ") | ltrimstr(" ") | rtrimstr(" ") | select(. != "")] | join("\n");
+  def rel: ltrimstr($r1 + "/") | ltrimstr($r2 + "/");
+  def key: [.rule, .severity, .file, .code];
+  [.Issues[] | {
+    rule: (.rule_id // ""),
+    severity: (.severity // ""),
+    confidence: (.confidence // ""),
+    file: ((.file // "") | rel),
+    line: (.line // 0),
+    code: ((.code // "") | text)
+  }] as $found
+  | ([$list[0].findings[] | {key: (key | tojson), value: {count: .count, reason: .reason}}] | from_entries) as $lby
+  | if $update then
+      {findings: ([$found | group_by(key)[]
+        | {rule: .[0].rule, severity: .[0].severity, file: .[0].file, code: .[0].code, count: length,
+           reason: ($lby[[.[0].rule, .[0].severity, .[0].file, .[0].code] | tojson].reason // "")}] | sort_by([.file, .rule, .severity, .code]))}
+    else
+      (reduce $found[] as $f ({used: {}, new: [], known: 0};
+        ([$f.rule, $f.severity, $f.file, $f.code] | tojson) as $k
+        | (.used[$k] // 0) as $n
+        | .used[$k] = $n + 1
+        | if $n < ($lby[$k].count // 0) then .known += 1 else .new += [$f] end)) as $acc
+      | ($acc.new | map("\(.severity) \(.confidence) \(.rule) \(.file):\(.line)") | sort) as $new
+      | [[$list[0].findings[] | (key | tojson) as $k
+         | . + {left: (.count - ($acc.used[$k] // 0))} | select(.left > 0)]
+        | group_by([.rule, .file])[]
+        | "STALE \(.[0].rule) \(.[0].file): \(map(.left) | add)"] as $stale
+      | $new[], $stale[], (if $acc.known > 0 then "known: \($acc.known)" else empty end)
+    end' "$report" 2> /dev/null)" || rc=$?
+[ "$rc" -eq 0 ] || unusable 'the report cannot be used'
+
+if [ "$update" -eq 1 ]; then
+  printf '%s\n' "$out"
+  exit 0
+fi
+[ -n "$out" ] || exit 0
+printf '%s\n' "$out"
+# A new finding and a stale entry both need a person; a count of known ones does not.
+if grep -qv '^known: ' <<< "$out"; then exit 1; fi

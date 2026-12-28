@@ -1,0 +1,46 @@
+{
+  "schema": "tool/v1",
+  "name": "gosec-known",
+  "summary": "Use when a gosec scan must show only findings that nobody has judged yet.",
+  "intents": [
+    "only new gosec findings",
+    "reviewed list of gosec findings",
+    "gosec baseline with reasons",
+    "accept a known scan finding"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "gosec-known",
+  "language": "bash",
+  "side_effects": "read",
+  "exit_codes": {
+    "0": "nothing new and nothing stale, or the new list printed",
+    "1": "a finding is not on the list, or an entry of the list has no finding",
+    "2": "usage error",
+    "3": "jq is missing or the report or the list cannot be used"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "jq >= 1.7"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "security-findings",
+      "reason": "compares one gosec report with a reviewed list; security-findings joins the results of all scans"
+    },
+    {
+      "tool": "skipped-tests",
+      "reason": "reads findings of a scan; skipped-tests reads the events of a test run"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-28",
+    "builder": "claude-opus-5-6",
+    "task": "rice-kb:.scratch/rice-ci-v1/issues/index-scan-findings-list.md"
+  }
+}
