@@ -21,7 +21,8 @@ The report also goes to GITHUB_STEP_SUMMARY when that is set.
   --list FILE     the tests that may be skipped
   --module PATH   module path that the list leaves out; default: the module of ./go.mod
   --passed GROUP  for the job that runs what the others skip: each test under a comment of FILE that begins with GROUP,
-                  up to the next comment, must have passed in EVENTS, so the list cannot name a job that does not run it
+                  up to the next comment after an empty line, must have passed in EVENTS and failed in none of them, so
+                  that the list cannot name a job that does not run it
 
 Exit codes: 0 every skip is on the list, 1 a skip is not on the list or a test of GROUP did not pass, 2 usage error,
 3 jq is missing or a file is not usable: absent, no events of a test run, cut off before the result of a package, a list
@@ -72,18 +73,19 @@ result="$(jq -cn --rawfile list "$list" --arg own "$module" --arg group "$group"
   def short: if . == $own then "." else ltrimstr($own + "/") end;
   ($list | split("\n") | map(select(test("^(#|[[:space:]]*$)") | not)) | unique) as $known
   | (reduce ($list | split("\n"))[] as $line ({names: []};
-      if $line | startswith("#") then .inside = (($line | startswith("# " + $group)) or (.inside and .comment)) | .comment = true
-      else .comment = false | if .inside and ($line | test("[^[:space:]]")) then .names += [$line] else . end end)
+      if $line | startswith("#") then .inside = (($line | startswith("# " + $group)) or (.inside and (.blank | not))) | .blank = false
+      elif $line | test("[^[:space:]]") then .blank = false | if .inside then .names += [$line] else . end
+      else .blank = true end)
     | if $group == "" then [] else .names end) as $wanted
-  | reduce (inputs | select(type == "object" and .Package != null)) as $e ({why: {}, skipped: {}, ran: {}, passed: {}};
+  | reduce (inputs | select(type == "object" and .Package != null)) as $e ({why: {}, skipped: {}, ran: {}, passed: {}, failed: {}};
       if $e.Test == null then . else (($e.Package | short) + " " + $e.Test) as $name
         | if $e.Action == "skip" then .skipped[$name] = true
-          elif $e.Action == "pass" or $e.Action == "fail" then .ran[$name] = true | del(.why[$name]) | if $e.Action == "pass" then .passed[$name] = true else . end
+          elif $e.Action == "pass" or $e.Action == "fail" then .ran[$name] = true | del(.why[$name]) | if $e.Action == "pass" then .passed[$name] = true else .failed[$name] = true end
           elif $e.Action == "output" and ($e.Output // "" | test("^ +[^ ]+_test\\.go:[0-9]+: ")) then
             .why[$name] = ($e.Output | gsub("^ +|\\s+$"; ""))
           else . end end)
   | . as $all | (.skipped | keys) as $skipped
-  | {new: ($skipped - $known), wanted: ($wanted | length), missing: ($wanted - (.passed | keys)), ran: [$known[] | select($all.ran[.] and ($all.skipped[.] | not))],
+  | {new: ($skipped - $known), wanted: ($wanted | length), missing: ($wanted - ((.passed | keys) - (.failed | keys))), ran: [$known[] | select($all.ran[.] and ($all.skipped[.] | not))],
      skipped: [$skipped[] | {name: ., why: ($all.why[.] // "no reason given")}]}' "$@" 2> /dev/null)" ||
   unusable 'the events cannot be read as the output of go test -json'
 if [ -n "$group" ]; then
