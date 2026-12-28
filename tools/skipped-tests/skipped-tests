@@ -13,13 +13,15 @@ EVENTS are the files written by go test -json, one for each part of a split run.
 FILE holds one test in a line: the package without the module path, a space and the full test name with its cases.
 Empty lines and lines that begin with # are left out. A test on the list that did run is named too, but is no failure:
 it can still be skipped on another host.
+It sees only what go test reports as skipped. No skip is reported for a file that a build tag leaves out, a test that
+returns early, or a TestMain that ends without m.Run.
 The report also goes to GITHUB_STEP_SUMMARY when that is set.
 
   --list FILE     the tests that may be skipped
   --module PATH   module path that the list leaves out; default: the module of ./go.mod
 
 Exit codes: 0 every skip is on the list, 1 a skip is not on the list, 2 usage error, 3 jq is missing or a file is not
-usable: absent, no events of a test run, or a list with a line that names no test
+usable: absent, no events of a test run, cut off before the result of a package, or a list with a line that names no test
 
 Example: skipped-tests --list .github/skipped-tests.txt "$RUNNER_TEMP/tests.json"
 EOF
@@ -47,8 +49,15 @@ if bad="$(grep -nvE '^(#.*|[[:space:]]*|[^[:space:]]+ [^[:space:]]+)$' "$list")"
   unusable "$list has a line that names no test: ${bad%%$'\n'*}"
 fi
 for events in "$@"; do
-  # An empty file is what a run leaves that never started: it says nothing about any test.
+  # Each file for itself: a part that never started or died must not hide behind one that ran. A run that was cut off
+  # leaves a package without its last event.
   [ -s "$events" ] || unusable "no events in $events"
+  state="$(jq -rn 'reduce (inputs | select(type == "object" and .Package != null)) as $e ({};
+      .[$e.Package] = (.[$e.Package] or ($e.Test == null and ($e.Action == "pass" or $e.Action == "fail" or $e.Action == "skip"))))
+    | if . == {} then "holds no event of a test run"
+      else [to_entries[] | select(.value | not) | .key] | if . == [] then "complete" else "ends before the result of " + join(", ") end end' \
+    "$events" 2> /dev/null)" || unusable "$events cannot be read as the output of go test -json"
+  [ "$state" = complete ] || unusable "$events $state"
 done
 if [ -z "$module" ]; then
   [ -f go.mod ] || unusable 'no go.mod here; name the module with --module'
@@ -58,26 +67,26 @@ fi
 result="$(jq -cn --rawfile list "$list" --arg module "$module" '
   def short: if . == $module then "." else ltrimstr($module + "/") end;
   ($list | split("\n") | map(select(test("^(#|[[:space:]]*$)") | not)) | unique) as $known
-  | reduce (inputs | select(type == "object" and .Package != null)) as $e ({seen: false, why: {}, skipped: {}, ran: {}};
-      .seen = true
-      | if $e.Test == null then . else (($e.Package | short) + " " + $e.Test) as $name
+  | reduce (inputs | select(type == "object" and .Package != null)) as $e ({why: {}, skipped: {}, ran: {}};
+      if $e.Test == null then . else (($e.Package | short) + " " + $e.Test) as $name
         | if $e.Action == "skip" then .skipped[$name] = true
           elif $e.Action == "pass" or $e.Action == "fail" then .ran[$name] = true | del(.why[$name])
           elif $e.Action == "output" and ($e.Output // "" | test("^ +[^ ]+_test\\.go:[0-9]+: ")) then
             .why[$name] = ($e.Output | gsub("^ +|\\s+$"; ""))
           else . end end)
   | . as $all | (.skipped | keys) as $skipped
-  | {seen: .seen, new: ($skipped - $known), ran: [$known[] | select($all.ran[.] and ($all.skipped[.] | not))],
+  | {new: ($skipped - $known), ran: [$known[] | select($all.ran[.] and ($all.skipped[.] | not))],
      skipped: [$skipped[] | {name: ., why: ($all.why[.] // "no reason given")}]}' "$@" 2> /dev/null)" ||
   unusable 'the events cannot be read as the output of go test -json'
-[ "$(jq -r .seen <<< "$result")" = true ] || unusable 'the files hold no event of a test run'
 report="$(jq -r --arg list "$list" '
   "Skipped tests: \(.skipped | length)", (.skipped[] | "- \(.name) (\(.why))"),
   (if .ran == [] then empty else "", "On the list, but they ran here:", (.ran[] | "- " + .) end),
-  (if .new == [] then empty else "", "Not named in \($list):", (.new[] | "- " + .) end)' <<< "$result")"
+  (if .new == [] then empty else "", "Not named in \($list):", (.new[] | "- " + .) end)' <<< "$result")" || unusable 'jq failed'
+new="$(jq -r '.new | join(", ")' <<< "$result")" || unusable 'jq failed'
+count="$(jq -r '.new | length' <<< "$result")" || unusable 'jq failed'
 printf '%s\n' "$report"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n' "$report" >> "$GITHUB_STEP_SUMMARY"; fi
-[ "$(jq -r '.new | length' <<< "$result")" -gt 0 ] || exit 0
-message="Skipped, but not named in $list: $(jq -r '.new | join(", ")' <<< "$result")"
+if [ "$count" = 0 ]; then exit 0; fi
+message="Skipped, but not named in $list: $new"
 if [ -n "${GITHUB_ACTIONS:-}" ]; then echo "::error::$message"; else echo "skipped-tests: $message" >&2; fi
 exit 1

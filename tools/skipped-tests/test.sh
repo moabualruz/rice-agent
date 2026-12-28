@@ -12,7 +12,8 @@ check() { # name want got
 }
 run() { code=0; out="$(bash "$tool" "$@" 2>&1)" || code=$?; }
 has() { case "$out" in *"$1"*) echo yes ;; *) echo "no: $out" ;; esac; }
-event() { printf '{"Action":"%s","Package":"example.org/m/%s","Test":"%s"}\n' "$1" "$2" "$3"; }
+event() { printf '{"Action":"%s","Package":"example.org/m/%s","Test":"%s"}\n' "$1" "$2" "$3"; end "$2"; }
+end() { printf '{"Action":"pass","Package":"example.org/m/%s"}\n' "$1"; }
 printf 'module example.org/m\n\ngo 1.24\n' > go.mod
 printf '# Need Docker.\n\ninternal/a TestDocker\ninternal/a TestCases/small\n' > list
 
@@ -34,7 +35,7 @@ event skip internal/a TestCases > e; run --list list e
 check 'the test of a listed case' 1 "$code"
 { cat listed; printf '{"Action":"skip","Package":"example.org/m/internal/new"}\n'; } > e; run --list list e
 check 'a package without tests' 0 "$code"
-{ printf '{"Action":"skip","Package":"example.org/m","Test":"TestRoot"}\n'; } > e; run --list list e
+{ printf '{"Action":"skip","Package":"example.org/m","Test":"TestRoot"}\n{"Action":"pass","Package":"example.org/m"}\n'; } > e; run --list list e
 check 'the package at the root' yes "$(has 'not named in list: . TestRoot')"
 run --module example.org/m/internal --list list new
 check 'another module path' yes "$(has 'not named in list: b TestA, b TestB')"
@@ -53,6 +54,25 @@ run --list list absent; check 'absent events' 3 "$code"
 echo 'ok example.org/m 0.1s' > text; run --list list text; check 'text instead of events' 3 "$code"
 { cat listed; printf '{"Action":"sk'; } > half; run --list list half; check 'events that end in the middle' 3 "$code"
 echo '{}' > other; run --list list other; check 'no event of a test run' 3 "$code"
+echo '{"ImportPath":"example.org/m/internal/b","Action":"build-output","Output":"x"}' > built; echo > blank
+for part in other built blank; do run --list list listed "$part"; check "a part without a test run beside a good one: $part" "3 yes" "$code $(has "$part holds no event of a test run")"; done
+{ cat listed; printf '{"Action":"start","Package":"example.org/m/internal/b"}\n'; } > died; run --list list listed died
+check 'a part that was cut off between two lines' '3 yes' "$code $(has 'died ends before the result of example.org/m/internal/b')"
+# jq that fails at call number DIES_AT: no failure of it may look like a run without a new skip.
+mkdir dies; REAL_JQ="$(command -v jq)"; export REAL_JQ
+cat > dies/jq <<'JQ'
+#!/usr/bin/env bash
+n=$(($(cat "$CALLS") + 1)); echo "$n" > "$CALLS"
+[ "$n" != "$DIES_AT" ] || exit 5
+exec "$REAL_JQ" "$@"
+JQ
+chmod +x dies/jq
+for at in 1 2 3 4 5 6; do
+  echo 0 > calls; code=0; CALLS="$tmp/calls" DIES_AT=$at PATH="$tmp/dies:$PATH" bash "$tool" --list list new > /dev/null 2>&1 || code=$?
+  if [ "$(cat calls)" -lt "$at" ]; then break; fi
+  check "jq fails at call $at" 3 "$code"
+done
+check 'every call of jq was tried' 5 "$((at - 1))"
 echo 'internal/a TestDocker needs Docker' > prose; run --list prose listed; check 'a list line that names no test' 3 "$code"
 mkdir nojq; for c in bash cat grep awk; do ln -s "$(command -v $c)" "nojq/$c"; done
 code=0; PATH="$tmp/nojq" bash "$tool" --list list listed > /dev/null 2>&1 || code=$?; check 'no jq' 3 "$code"
