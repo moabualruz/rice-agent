@@ -174,6 +174,7 @@ func runCheck(env *cli.Env) int {
 		targets = append(targets, target{a, filepath.Join(c.toolsDir, a)})
 	}
 
+	defer hearSignals()()
 	reports := make([]chan []gateResult, len(targets))
 	slots := make(chan struct{}, parallelTests())
 	for i, tg := range targets {

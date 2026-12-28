@@ -2,7 +2,9 @@ package gates
 
 import (
 	"maps"
+	"os/signal"
 	"runtime"
+	"syscall"
 	"testing"
 
 	"github.com/moabualruz/rice-agent/internal/manifest"
@@ -25,5 +27,18 @@ func TestToolTestsRunSideBySide(t *testing.T) {
 	want := map[string]bool{"a": true, "b": true, "red": false}
 	if got := ToolTestsPass(tools); !maps.Equal(got, want) {
 		t.Errorf("tests side by side = %v, want %v", got, want)
+	}
+}
+
+// A command that a shell starts in the background has SIGINT and SIGQUIT ignored.
+func TestToolTestsReceiveSignalsInTheBackground(t *testing.T) {
+	signal.Ignore(syscall.SIGINT, syscall.SIGQUIT)
+	defer signal.Reset(syscall.SIGINT, syscall.SIGQUIT)
+	test := `for s in INT QUIT; do bash -c "kill -$s \$\$; exit 0" && exit 1; done; exit 0`
+	if got := ToolTestsPass([]*manifest.Tool{{Name: "a", Dir: t.TempDir(), Test: test}}); !got["a"] {
+		t.Error("the test of a tool did not receive SIGINT and SIGQUIT")
+	}
+	if !signal.Ignored(syscall.SIGINT) {
+		t.Error("SIGINT is no longer ignored after the tests")
 	}
 }
