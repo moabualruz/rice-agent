@@ -4,6 +4,7 @@
 # DIR holds the report of each scanner that finished: govulncheck (its text), gosec (SEVERITY CONFIDENCE RULE FILE:LINE) and
 # npm (the FINDINGS_FILE of npm-audit). A missing one means that the scan is not complete.
 # No line numbers: they move with every change. Below HIGH gosec is counted for each rule, which still shows a new place.
+# After gosec-known only new findings are left, so each is named with its file, and so is an entry that no longer matches.
 set -euo pipefail
 if [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then
   cat <<'EOF'
@@ -30,9 +31,14 @@ awk 'function flush() { if (id != "" && !placed) print "govulncheck " id; placed
   END { flush() }' "$dir/govulncheck" > "$tmp/list"
 # Findings in a form that is not known here must not look like none.
 if [ ! -s "$tmp/list" ] && ! grep -q '^No vulnerabilities found' "$dir/govulncheck"; then echo complete=false; exit 0; fi
-awk -v root="$PWD/" '{ rule = $1 " " $3; path = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, "", path); sub(/:[0-9-]+$/, "", path)
+checked=0
+if grep -qE '^(known: [0-9]+$|STALE )' "$dir/gosec"; then checked=1; fi
+awk -v root="$PWD/" -v checked="$checked" '
+  /^known: [0-9]+$/ { next }
+  $1 == "STALE" { print "gosec entry without a finding: " substr($0, 7); next }
+  { rule = $1 " " $3; path = $0; sub(/^[^ ]+ [^ ]+ [^ ]+ /, "", path); sub(/:[0-9-]+$/, "", path)
     if (index(path, root) == 1) path = substr(path, length(root) + 1)
-    n[$1 == "HIGH" ? "gosec " rule " " path : "gosec " rule]++ }
+    n[checked || $1 == "HIGH" ? "gosec " rule " " path : "gosec " rule]++ }
   END { for (k in n) print k ": " n[k] }' "$dir/gosec" >> "$tmp/list"
 cat "$dir/npm" >> "$tmp/list"
 LC_ALL=C sort -u "$tmp/list" > "$tmp/sorted"
