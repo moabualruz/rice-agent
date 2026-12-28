@@ -1,0 +1,47 @@
+{
+  "schema": "tool/v1",
+  "name": "skipped-tests",
+  "summary": "Use when CI must fail on a Go test that is newly skipped.",
+  "intents": [
+    "list skipped go tests",
+    "fail on a new skipped test",
+    "which tests did not run in ci",
+    "allowlist for skipped tests"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "skipped-tests",
+  "language": "bash",
+  "side_effects": "read",
+  "exit_codes": {
+    "0": "every skipped test is on the list",
+    "1": "a skipped test is not on the list",
+    "2": "usage error",
+    "3": "jq is missing or a file is not usable"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "jq >= 1.7"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "affected-go-packages",
+      "reason": "reads the result of a run; affected-go-packages selects what runs"
+    },
+    {
+      "tool": "ratchet",
+      "reason": "compares the names of tests with a written list; ratchet compares a number"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-28",
+    "builder": "claude-opus-5-6",
+    "task": "rice-kb:.scratch/empty-gates-20261222/issues/08-skipped-tests-invisible.md",
+    "promoted_from": "rice-catalog .github/workflows/ci.yml, step Skipped tests"
+  }
+}

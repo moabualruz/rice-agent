@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Tests for skipped-tests, on made-up events and on one real run of go test.
+set -euo pipefail
+tool="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/skipped-tests"
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+cd "$tmp"
+unset GITHUB_ACTIONS GITHUB_STEP_SUMMARY GOFLAGS
+fail=0
+check() { # name want got
+  if [ "$2" = "$3" ]; then echo "skipped-tests-test: $1: ok"; else printf 'skipped-tests-test: %s:\n  want %s\n  got  %s\n' "$1" "$2" "$3" >&2; fail=1; fi
+}
+run() { code=0; out="$(bash "$tool" "$@" 2>&1)" || code=$?; }
+has() { case "$out" in *"$1"*) echo yes ;; *) echo "no: $out" ;; esac; }
+event() { printf '{"Action":"%s","Package":"example.org/m/%s","Test":"%s"}\n' "$1" "$2" "$3"; }
+printf 'module example.org/m\n\ngo 1.24\n' > go.mod
+printf '# Need Docker.\n\ninternal/a TestDocker\ninternal/a TestCases/small\n' > list
+
+event pass internal/a TestDocker > e; run --list list e
+check 'nothing skipped' 0 "$code"
+check 'a listed test that ran is named' yes "$(has 'On the list, but they ran here:
+- internal/a TestDocker')"
+{ printf '{"Action":"output","Package":"example.org/m/internal/a","Test":"TestDocker","Output":"    a_test.go:7: needs Docker\\n"}\n'; event skip internal/a TestDocker; } > listed; run --list list listed
+check 'a listed skip' 0 "$code"
+check 'the reason is shown' yes "$(has '- internal/a TestDocker (a_test.go:7: needs Docker)')"
+{ event skip internal/b TestB; event skip internal/b TestA; } > new; run --list list listed new
+check 'new skips' 1 "$code"
+check 'new skips are named' yes "$(has 'not named in list: internal/b TestA, internal/b TestB')"
+event skip internal/b TestDocker > e; run --list list e
+check 'a listed name in another package' 1 "$code"
+event skip internal/a TestDocker/large > e; run --list list e
+check 'a case of a listed test' 1 "$code"
+event skip internal/a TestCases > e; run --list list e
+check 'the test of a listed case' 1 "$code"
+{ cat listed; printf '{"Action":"skip","Package":"example.org/m/internal/new"}\n'; } > e; run --list list e
+check 'a package without tests' 0 "$code"
+{ printf '{"Action":"skip","Package":"example.org/m","Test":"TestRoot"}\n'; } > e; run --list list e
+check 'the package at the root' yes "$(has 'not named in list: . TestRoot')"
+run --module example.org/m/internal --list list new
+check 'another module path' yes "$(has 'not named in list: b TestA, b TestB')"
+: > summary; GITHUB_STEP_SUMMARY=summary GITHUB_ACTIONS=true run --list list new
+check 'an annotation on GitHub' yes "$(has '::error::Skipped, but not named in list: internal/b TestA')"
+check 'the summary on GitHub' 1 "$(grep -c '^Not named in list:$' summary)"
+
+run --help; check 'help' '0 Usage: skipped-tests' "$code ${out:0:20}"
+run new; check 'no list named' 2 "$code"
+run --list list; check 'no events named' 2 "$code"
+run --list; check 'an option without its value' 2 "$code"
+run --wrong --list list new; check 'an unknown option' 2 "$code"
+run --list absent new; check 'an absent list' 3 "$code"
+run --list list absent; check 'absent events' 3 "$code"
+: > empty; run --list list listed empty; check 'one empty file of events' 3 "$code"
+echo 'ok example.org/m 0.1s' > text; run --list list text; check 'text instead of events' 3 "$code"
+{ cat listed; printf '{"Action":"sk'; } > half; run --list list half; check 'events that end in the middle' 3 "$code"
+echo '{}' > other; run --list list other; check 'no event of a test run' 3 "$code"
+echo 'internal/a TestDocker needs Docker' > prose; run --list prose listed; check 'a list line that names no test' 3 "$code"
+mkdir nojq; for c in bash cat grep awk; do ln -s "$(command -v $c)" "nojq/$c"; done
+code=0; PATH="$tmp/nojq" bash "$tool" --list list listed > /dev/null 2>&1 || code=$?; check 'no jq' 3 "$code"
+
+mkdir real; printf 'package real\n\nimport "testing"\n\nfunc TestRuns(t *testing.T) {}\nfunc TestCases(t *testing.T) {\n\tt.Run("two words", func(t *testing.T) { t.Skip("not today") })\n}\n' > real/real_test.go
+if command -v go > /dev/null; then
+  GOWORK=off GOTOOLCHAIN=local go test -count=1 -json ./real > e; run --list list e
+  check 'a real run' yes "$(has '- real TestCases/two_words (real_test.go:7: not today)')"
+  echo 'real TestCases/two_words' > ok; run --list ok e; check 'a real run with its list' 0 "$code"
+else echo 'skipped-tests-test: a real run: left out, go is not installed'; fi
+exit "$fail"
