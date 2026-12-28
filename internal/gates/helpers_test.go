@@ -14,8 +14,16 @@ import (
 	"github.com/moabualruz/rice-agent/internal/registry"
 )
 
-// TestMain pins the Go build cache before tests move HOME, so Go scaffolds build warm.
+// TestMain pins the Go build cache before tests move HOME, so Go scaffolds build warm. It pins the folders of mise
+// too: with another HOME its shims refuse the config they no longer know, and shellcheck and gitleaks do not start.
 func TestMain(m *testing.M) {
+	if home, err := os.UserHomeDir(); err == nil {
+		for k, dir := range map[string]string{"MISE_CONFIG_DIR": ".config/mise", "MISE_DATA_DIR": ".local/share/mise", "MISE_STATE_DIR": ".local/state/mise"} {
+			if os.Getenv(k) == "" {
+				os.Setenv(k, filepath.Join(home, dir))
+			}
+		}
+	}
 	for _, k := range []string{"GOCACHE", "GOPATH"} {
 		if os.Getenv(k) != "" {
 			continue
