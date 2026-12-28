@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# go test -json ... | tee FILE | go-test-log: prints what go test prints without -json and -v.
+# Canonical home: rice-agent tools/go-test-log. Repositories vendor this file unchanged.
+# -json makes every test verbose. In a long log the lines of passed tests hide a failure, and some CI logs are cut.
+set -euo pipefail
+usage() {
+  cat <<'EOF'
+Usage: go test -json [FLAG...] PACKAGE... | tee FILE | go-test-log
+
+Read the events of go test -json and print the text of go test without -v: a line for each package, build errors, and
+the output of each test that failed, a case before the test it belongs to. The output of a test that never ended is
+printed when its package fails. A line that is no event is printed as it is.
+
+It does not judge the run: the shell needs pipefail, so that the exit code of go test counts.
+
+Exit codes: 0 printed, 2 usage error, 3 jq is missing
+
+Example: set -o pipefail; go test -json ./... | tee "$RUNNER_TEMP/tests.json" | go-test-log
+Next step: skipped-tests names the tests that were skipped, from the same file.
+EOF
+}
+case "${1:-}" in -h | --help) usage; exit 0 ;; esac
+[ "$#" -eq 0 ] || { echo 'go-test-log: takes no argument, it reads standard input' >&2; exit 2; }
+command -v jq > /dev/null || { echo 'go-test-log: jq is not installed' >&2; exit 3; }
+# test2json books the text of a crash, a timeout, log.Fatal or a race to the test that was named last. With parallel
+# tests that can be one that passed: what follows its own result, and a race report, is kept until the package ends.
+jq -Rrjn --unbuffered '
+  def stray: if any(.[]; startswith("WARNING: DATA RACE")) then . else
+    (map(test("^ *--- (PASS|SKIP): ")) | index(true)) as $end | if $end == null then [] else .[$end + 1:] end end;
+  foreach ((inputs | [.]), null) as $line ({held: {}, out: ""};
+    ($line | if . == null then null else .[0] | fromjson? // null end) as $e
+    | if $line == null then .out = ([.held[][][]] | add // "")
+      elif ($e | type) != "object" or $e.Action == null then .out = $line[0] + "\n"
+      elif $e.Action == "build-output" then .out = $e.Output
+      elif $e.Test == null then
+        if $e.Action == "output" then .out = (if $e.Output == "PASS\n" then "" else $e.Output end)
+        elif $e.Action == "fail" then .out = ([.held[$e.Package // ""][]?[]] | add // "") | del(.held[$e.Package // ""])
+        elif $e.Action == "pass" or $e.Action == "skip" then .out = "" | del(.held[$e.Package // ""])
+        else .out = "" end
+      elif $e.Action == "output" and ($e.Output | test("^=== (RUN|PAUSE|CONT|NAME) ")) then .out = ""
+      elif $e.Action == "output" then .held[$e.Package][$e.Test] += [$e.Output] | .out = ""
+      elif $e.Action == "fail" then .out = (.held[$e.Package][$e.Test] // [] | add // "") | del(.held[$e.Package][$e.Test])
+      elif $e.Action == "pass" or $e.Action == "skip" then .out = ""
+        | (.held[$e.Package][$e.Test] // [] | stray) as $stray
+        | del(.held[$e.Package][$e.Test]) | if $stray == [] then . else .held[$e.Package][""] += $stray end
+      else .out = "" end;
+    .out)'
