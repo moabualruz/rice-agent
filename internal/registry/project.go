@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -300,6 +301,9 @@ func projectScripts(root string) []*doc {
 	return docs
 }
 
+// notASummary starts the comment lines above a script that do not say what it does.
+var notASummary = []string{"shellcheck", "@ts-", "-*-", "copyright", "spdx-license-identifier"}
+
 func leadingComment(p string) string {
 	f, err := os.Open(p)
 	if err != nil {
@@ -327,7 +331,7 @@ func leadingComment(p string) string {
 			return ""
 		}
 		low := strings.ToLower(text)
-		if text == "" || strings.HasPrefix(low, "shellcheck") || strings.HasPrefix(low, "@ts-") || strings.HasPrefix(low, "-*-") {
+		if text == "" || slices.ContainsFunc(notASummary, func(prefix string) bool { return strings.HasPrefix(low, prefix) }) {
 			continue
 		}
 		return text
