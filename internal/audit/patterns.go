@@ -15,7 +15,7 @@ const (
 
 var (
 	// findRe is a registry lookup.
-	findRe = regexp.MustCompile(pathStart + `(?:rice-agent|agent-dry)\s+find` + argEnd)
+	findRe = riceAgentCommandRe(commandFind)
 
 	// mutateBashRe is the conservative set of mutating shell commands (metric 1). A redirect into a
 	// tracked path is not detectable from command text, so it is not counted.
@@ -44,9 +44,19 @@ var (
 	baoRunRe = invokeRe("bao-run")
 )
 
-// invokeRe matches a command that runs name, directly, by path or as name.sh.
-func invokeRe(name string) *regexp.Regexp {
-	return regexp.MustCompile(pathStart + regexp.QuoteMeta(name) + `(?:\.(?:sh|bash|ts|mjs|js))?` + argEnd)
+// invocation matches a command that runs name, directly, by path or as name.sh. Most commands do not hold the name at
+// all, and looking for it as plain text first is many times faster than the expression.
+type invocation struct {
+	name string
+	re   *regexp.Regexp
+}
+
+func (i invocation) MatchString(cmd string) bool {
+	return strings.Contains(cmd, i.name) && i.re.MatchString(cmd)
+}
+
+func invokeRe(name string) invocation {
+	return invocation{name, regexp.MustCompile(pathStart + regexp.QuoteMeta(name) + `(?:\.(?:sh|bash|ts|mjs|js))?` + argEnd)}
 }
 
 // hostRe matches a configured host's address or short name as a whole word.
@@ -95,11 +105,11 @@ const (
 
 var commandUsageRe = map[commandName]*regexp.Regexp{
 	commandFind:  findRe,
-	commandNew:   agentDryCommandRe(commandNew),
-	commandCheck: agentDryCommandRe(commandCheck),
-	commandGuide: agentDryCommandRe(commandGuide),
+	commandNew:   riceAgentCommandRe(commandNew),
+	commandCheck: riceAgentCommandRe(commandCheck),
+	commandGuide: riceAgentCommandRe(commandGuide),
 }
 
-func agentDryCommandRe(name commandName) *regexp.Regexp {
-	return regexp.MustCompile(pathStart + `agent-dry\s+` + regexp.QuoteMeta(string(name)) + argEnd)
+func riceAgentCommandRe(name commandName) *regexp.Regexp {
+	return regexp.MustCompile(pathStart + `(?:rice-agent|agent-dry)\s+` + regexp.QuoteMeta(string(name)) + argEnd)
 }
