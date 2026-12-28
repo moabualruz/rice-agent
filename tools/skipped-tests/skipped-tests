@@ -14,7 +14,8 @@ FILE holds one test in a line: the package without the module path, a space and 
 Empty lines and lines that begin with # are left out. A test on the list that did run is named too, but is no failure:
 it can still be skipped on another host.
 It sees only what go test reports as skipped. No skip is reported for a file that a build tag leaves out, a test that
-returns early, or a TestMain that ends without m.Run.
+returns early, or a TestMain that ends without m.Run. Nor does it see a run that ended between two packages, so the step
+that runs go test must fail by its exit code, with pipefail when the events go through a pipe.
 The report also goes to GITHUB_STEP_SUMMARY when that is set.
 
   --list FILE     the tests that may be skipped
@@ -64,8 +65,8 @@ if [ -z "$module" ]; then
   module="$(awk '$1 == "module" { gsub(/"/, "", $2); print $2; exit }' go.mod)"
   [ -n "$module" ] || unusable 'go.mod names no module'
 fi
-result="$(jq -cn --rawfile list "$list" --arg module "$module" '
-  def short: if . == $module then "." else ltrimstr($module + "/") end;
+result="$(jq -cn --rawfile list "$list" --arg own "$module" '
+  def short: if . == $own then "." else ltrimstr($own + "/") end;
   ($list | split("\n") | map(select(test("^(#|[[:space:]]*$)") | not)) | unique) as $known
   | reduce (inputs | select(type == "object" and .Package != null)) as $e ({why: {}, skipped: {}, ran: {}};
       if $e.Test == null then . else (($e.Package | short) + " " + $e.Test) as $name
