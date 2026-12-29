@@ -80,6 +80,13 @@ expect "an entry that is not needed" 1 "allow.txt line 2 is not needed" "${BOTH[
 printf 'doc.md x\n' >"$R/lists/allow.txt"
 expect "a broken --allow entry" 3 "allow.txt is not" "${BOTH[@]}" --allow lists/allow.txt
 
+fresh; printf 'x 192.0.2.7\n' >"$R/sub/mid.dat"; printf 'a\000b\n' >"$R/sub/real.dat"; printf 'z\n' >"$R/z.txt"; printf '*.dat binary\n' >"$R/.gitattributes"
+expect "a text file marked as binary is a finding, real binary is not" 1 "sub/mid.dat: text, but .gitattributes" "${BOTH[@]}"
+expect "exactly the text file" 1 "1 finding(s)" "${BOTH[@]}"
+expect "and can be left out" 0 "clean" "${BOTH[@]}" --exclude '*.dat'
+printf 'a\000b\n' >"$R/a.bin"; printf 'x -diff\n' >"$R/.gitattributes"; printf 'text\n' >"$R/x"; rm "$R/sub/mid.dat"
+expect "-diff counts too" 1 "forbidden: x: text, but" "${BOTH[@]}"
+
 for list in --strings --rules --allow; do
   fresh; expect "$list: the file is missing" 3 "is missing, nothing is known" --strings lists/strings.txt "$list" lists/none.txt
   printf '# only a comment\n\n' >"$R/lists/none.txt"
