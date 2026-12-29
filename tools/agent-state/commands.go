@@ -1337,7 +1337,7 @@ func buildPlanLocked(cfg config, class string, idx registryIndex) (gcPlan, error
 					plan.Blocked = append(plan.Blocked, planEntry{Path: bundle, Class: "evidence", Action: "archive_then_stub", Reasons: []string{"symlink_path"}})
 					continue
 				}
-				if !child.IsDir() {
+				if !child.IsDir() || bundleStage(child.Name()) {
 					continue
 				}
 				entry := planEntry{Path: bundle, Class: "evidence", Action: "archive_then_stub"}

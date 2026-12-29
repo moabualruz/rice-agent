@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, renameSync, readdirSync, statSync, copyFileSync, symlinkSync } from 'node:fs';
+import { openSync, closeSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, renameSync, readdirSync, statSync, copyFileSync, symlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -55,6 +55,37 @@ const valid = `{ producer: '${producer}', head_sha: target.head_sha, base_sha: t
 function receipt(f) { return JSON.parse(readFileSync(f.receiptPath, 'utf8')); }
 
 if (!native) {
+  test('publish a complete receipt by rename', (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'receipt-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, 'scripts/lib'), { recursive: true });
+    writeFileSync(join(root, 'scripts/lib/merge-hygiene.js'), `exports.runRepositoryGate = (_, target) => (${valid});`);
+    writeFileSync(join(root, 'git'), `#!/bin/bash
+case "$*" in
+  *--show-toplevel|config*) pwd ;;
+  *--local-env-vars) ;;
+  remote*) echo https://github.com/example/repo.git ;;
+  *--git-path*) echo receipts ;;
+  *HEAD) echo head ;;
+  *origin/main) echo base ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
+    mkdirSync(join(root, 'receipts'));
+    const path = join(root, 'receipts/head-base.json');
+    writeFileSync(path, 'previous');
+    const fd = openSync(path, 'r');
+    try {
+      const result = run(entry, [], root, { PATH: root + ':' + env.PATH });
+      assert.equal(result.status, 0, result.stderr);
+      assert.equal(readFileSync(fd, 'utf8'), 'previous', 'existing readers saw the new receipt');
+      assert.equal(JSON.parse(readFileSync(path)).exit_status, 0);
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+      assert.deepEqual(readdirSync(join(root, 'receipts')), ['head-base.json']);
+    } finally {
+      closeSync(fd);
+    }
+  });
   test('help, usage, dry-run and missing dependency codes', (t) => {
     const f = fixture(t);
     const help = run(entry, ['--help'], f.repo);

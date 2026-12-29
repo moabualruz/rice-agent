@@ -5,7 +5,8 @@
 // check    runs nothing from outside. It takes that difference as data and accepts new versions in manifests and lock files,
 //          and nothing else. The step with write rights pushes only what this command put into the index.
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { renameSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve as absolute } from 'node:path';
 
@@ -17,10 +18,12 @@ const usage = `Usage: dep-updates resolve --out DIR [--report FILE]
 
 resolve   look up new versions, write the small ones into package.json, go.mod and their lock files,
           and leave DIR/deps.patch and DIR/summary.md. Major versions are only listed. Needs a clean checkout.
+          Publish the summary first and the patch last, each by rename.
           Left out, with the reason: runtime dependencies of a package with an identity script, and what the
           package.json at the top lists under depUpdates.alone, as {"NAME or @SCOPE/*": "REASON"}.
 check     put PATCH into the index of a clean checkout, if it holds new versions in manifests and lock files
-          and nothing else. Only small steps upwards; the same version keeps its content. Refuses all the rest.
+          and nothing else. Refusal after applying a patch reverses only that patch.
+          Only small steps upwards; the same version keeps its content. Refuses all the rest.
 
 Options:
   --out DIR       where the result goes; outside the repository
@@ -188,6 +191,16 @@ function lockOf(file) { // the lock file that covers this package.json: its own 
   }
 }
 
+function publish(path, data) {
+  const temp = `${path}.${randomUUID()}.tmp`;
+  writeFileSync(temp, data, { flag: 'wx' });
+  try {
+    renameSync(temp, path);
+  } finally {
+    rmSync(temp, { force: true });
+  }
+}
+
 function resolve(out, reportFile) {
   if (git('status', '--porcelain') !== '') refuse('the checkout is not clean');
   if (absolute(out).startsWith(`${git('rev-parse', '--show-toplevel').trim()}/`)) refuse('--out lies inside the repository');
@@ -225,10 +238,10 @@ function resolve(out, reportFile) {
       run('go', ['mod', 'tidy'], { cwd, env });
     }
     const patch = git('diff', '--binary', '--no-ext-diff', '--no-renames');
-    writeFileSync(join(out, 'deps.patch'), patch);
     const list = (items) => (items.length ? items.map((i) => `- ${i}`).join('\n') : '- none');
     const small = [...new Set(done.map((t) => `${t.name} ${t.from} -> ${t.to}`))].sort();
-    writeFileSync(join(out, 'summary.md'), clean(`### Small versions in this difference (${small.length})\n\n${list(small)}\n\n### Major versions, each needs a decision (${found.held.length})\n\n${list(found.held)}\n\n### Left out\n\n${list([...new Set(found.skipped)])}\n`));
+    publish(join(out, 'summary.md'), clean(`### Small versions in this difference (${small.length})\n\n${list(small)}\n\n### Major versions, each needs a decision (${found.held.length})\n\n${list(found.held)}\n\n### Left out\n\n${list([...new Set(found.skipped)])}\n`));
+    publish(join(out, 'deps.patch'), patch);
     console.log(patch === '' ? 'dep-updates: nothing is new' : `dep-updates: ${small.length} small versions, ${found.held.length} major ones only listed`);
   } finally {
     rmSync(work, { recursive: true, force: true });
@@ -388,10 +401,11 @@ function check(patch, dryRun, reportTo) {
   const info = lstatSync(patch);
   if (!info.isFile() || info.size > MAX_PATCH) refuse('the difference is no plain file or too large');
   if (info.size === 0) { console.log('dep-updates: nothing is new'); return; }
+  const input = readFileSync(patch);
+  const apply = (...args) => spawnSync('git', ['-c', 'core.hooksPath=/dev/null', 'apply', '--index', '--whitespace=nowarn', ...args], { input });
+  if (apply().status !== 0) refuse('the difference does not fit this commit');
   let good = false;
   try {
-    const applied = spawnSync('git', ['-c', 'core.hooksPath=/dev/null', 'apply', '--index', '--whitespace=nowarn', patch], { encoding: 'utf8' });
-    if (applied.status !== 0) refuse('the difference does not fit this commit');
     const kinds = { 'package.json': checkManifest, 'package-lock.json': checkLock, 'go.mod': checkModule, 'go.sum': checkSums }, notes = [];
     const changes = lines(git('diff', '--cached', '--raw', '--no-renames', '--abbrev=40'));
     for (const change of changes) {
@@ -408,7 +422,9 @@ function check(patch, dryRun, reportTo) {
     good = true;
     console.log(`dep-updates: accepted, ${changes.length} files`);
   } finally {
-    if (!good || dryRun) git('reset', '--hard', '--quiet', 'HEAD');
+    if ((!good || dryRun) && apply('--reverse').status !== 0) {
+      throw new Error('could not undo the applied difference; inspect the index and working tree');
+    }
   }
 }
 

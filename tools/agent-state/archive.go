@@ -83,10 +83,17 @@ func runRestic(cfg config, args ...string) ([]byte, error) {
 	return archiveExec(bin, args, env)
 }
 
+func bundleStage(name string) bool {
+	return strings.HasPrefix(name, ".agent-state-archive-") || strings.HasPrefix(name, ".agent-state-restore-")
+}
+
 func resolveBundle(cfg config, value string) (string, evidenceManifest, error) {
 	var empty evidenceManifest
 	p, err := cleanPath(value)
 	if err == nil && inside(cfg.Root, p) {
+		if bundleStage(filepath.Base(p)) {
+			return "", empty, errors.New("cannot use a staging directory as evidence")
+		}
 		if _, safetyErr := measureTreeWithin(p, cfg.Root); safetyErr != nil {
 			return "", empty, safetyErr
 		}
@@ -103,7 +110,7 @@ func resolveBundle(cfg config, value string) (string, evidenceManifest, error) {
 	for _, dir := range dirs {
 		children, _ := os.ReadDir(dir)
 		for _, child := range children {
-			if !child.IsDir() {
+			if !child.IsDir() || bundleStage(child.Name()) {
 				continue
 			}
 			p := filepath.Join(dir, child.Name())
@@ -415,17 +422,9 @@ func stageArchivedBundle(cfg config, bundle string, m *evidenceManifest, idx reg
 	if err := tx.mkdir(filepath.Dir(trash)); err != nil {
 		return rollback(err)
 	}
-	if len(protectionCheck(cfg, idx, bundle)) != 0 {
-		return rollback(errArchiveBlocked)
-	}
-	if err := renameStatePath(bundle, trash); err != nil {
+	if err := tx.replaceBundle(idx, bundle, trash, stage, currentTree); err != nil {
 		return rollback(err)
 	}
-	if err := renameStatePath(stage, bundle); err != nil {
-		restoreErr := renameStatePath(trash, bundle)
-		return rollback(errors.Join(err, restoreErr))
-	}
-	tx.commit()
 	return nil
 }
 
@@ -732,11 +731,17 @@ func verifyCommand(cfg config, args []string, stdout, stderr io.Writer) int {
 	if !regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?%$`).MatchString(sample) {
 		return usageError(stderr, "--sample must be a percentage")
 	}
+	return withIndexLock(cfg, func(*registryIndex) int {
+		return verifyBundles(cfg, o.pos, sample, stdout, stderr)
+	})
+}
+
+func verifyBundles(cfg config, pos []string, sample string, stdout, stderr io.Writer) int {
 	var bundles []struct {
 		path string
 		m    evidenceManifest
 	}
-	if o.bools["all"] {
+	if len(pos) == 0 {
 		dirs, err := evidenceDirs(cfg, "")
 		if err != nil {
 			return exitEnv
@@ -750,7 +755,7 @@ func verifyCommand(cfg config, args []string, stdout, stderr io.Writer) int {
 				if c.Type()&fs.ModeSymlink != 0 {
 					return exitBlocked
 				}
-				if c.IsDir() {
+				if c.IsDir() && !bundleStage(c.Name()) {
 					p := filepath.Join(d, c.Name())
 					m, e := readManifest(p)
 					if e != nil {
@@ -766,7 +771,7 @@ func verifyCommand(cfg config, args []string, stdout, stderr io.Writer) int {
 			}
 		}
 	} else {
-		p, m, e := resolveBundle(cfg, o.pos[0])
+		p, m, e := resolveBundle(cfg, pos[0])
 		if e != nil {
 			return exitNegative
 		}
@@ -948,17 +953,10 @@ func restoreCommandLocked(cfg config, args []string, stdout, stderr io.Writer, i
 		if err := tx.mkdir(filepath.Dir(trash)); err != nil {
 			return rollbackCode(exitEnv)
 		}
-		if reasons := protectionCheck(cfg, *idx, bundle); len(reasons) != 0 {
+		if err := tx.replaceBundle(*idx, bundle, trash, restored, current); errors.Is(err, errArchiveBlocked) {
 			return rollbackCode(exitBlocked)
-		}
-		if err := renameStatePath(bundle, trash); err != nil {
-			return rollbackCode(exitEnv)
-		}
-		if err := renameStatePath(restored, bundle); err != nil {
-			restoreErr := renameStatePath(trash, bundle)
-			if restoreErr != nil {
-				fmt.Fprintln(stderr, "agent-state: original archive stub could not be restored")
-			}
+		} else if err != nil {
+			_, _ = fmt.Fprintln(stderr, "agent-state: could not finish bundle replacement")
 			return rollbackCode(exitEnv)
 		}
 	} else {
@@ -971,8 +969,8 @@ func restoreCommandLocked(cfg config, args []string, stdout, stderr io.Writer, i
 		if err := renameStatePath(restored, target); err != nil {
 			return rollbackCode(exitEnv)
 		}
+		tx.commit()
 	}
-	tx.commit()
 	fmt.Fprintf(stdout, "restored %s to %s\n", m.ID, target)
 	return exitOK
 }

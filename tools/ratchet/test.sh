@@ -16,6 +16,71 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/ratchet-test.XXXXXX")
 export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/.config" GIT_CONFIG_NOSYSTEM=1
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_CEILING_DIRECTORIES
 mkdir -p "$HOME"
+trap 'rm -rf "$tmp"' EXIT
+# Faults at the measurement boundary, without a repository or live process.
+# The sourced functions use these variables and stubs indirectly.
+# shellcheck disable=SC2034,SC2329
+(
+  mkdir "$tmp/stubs"
+  cd "$tmp/stubs"
+  sed '/^main "\$@"/d' "$TOOL" >functions.sh
+  # shellcheck disable=SC1091
+  source ./functions.sh
+  trap - EXIT
+  mkdir -p "$RUNS"
+  TMPF=$tmp/status
+  C_BRANCH=ratchet/test C_START=start BEST_FULL=best CAND=candidate PHASE=try
+  git() {
+    case "$1" in
+      symbolic-ref) echo ratchet/test ;;
+      rev-parse) echo candidate ;;
+      merge-base) ;;
+      status) printf ' M shared.txt\0?? other.txt\0' ;;
+      reset) touch reset ;;
+      *) return 1 ;;
+    esac
+  }
+  log_row() { :; }
+  kill() { return 0; }
+  watchdog() { :; }
+  ps() { echo 'Mon Oct  5 12:15:10 2026'; }
+  failures=0
+  check() {
+    if "$@"; then echo "ok   $1"; else
+      echo "FAIL $1"
+      failures=$((failures + 1))
+    fi
+  }
+  preserve_concurrent_edits() {
+    local ended=0
+    rm -f reset
+    echo tracked >shared.txt
+    echo unrelated >other.txt
+    ( "$@" ) >out 2>err || ended=$?
+    [ "$ended" = 3 ] && [ ! -e reset ] && grep -q unrelated other.txt &&
+      grep -q tracked shared.txt && grep -q shared.txt err && grep -q other.txt err
+  }
+  check preserve_concurrent_edits reject crash - - - pass 3
+  check preserve_concurrent_edits handle_interrupt
+  C_TIMEOUT=3 C_RUNS=1 C_GUARD='false | cat' C_METRIC='false | wc -l'
+  guard_pipefail() { ! run_guard test && [ "$RUN_RC" = 1 ]; }
+  metric_pipefail() { ! measure test && [ "$RUN_RC" = 1 ]; }
+  check guard_pipefail
+  check metric_pipefail
+  reclaim_reused_pid() {
+    mkdir -p "$LOCK/owner.401.SunOct41215102026"
+    ( trap on_exit EXIT; acquire_lock; test -d "$LOCK/owner.$$.MonOct51215102026" ) && [ ! -e "$LOCK" ]
+  }
+  check reclaim_reused_pid
+  preserve_unknown_owner() {
+    local ended=0
+    mkdir -p "$LOCK/owner.401.SunOct41215102026"
+    ( ps() { return 1; }; acquire_lock ) 2>err || ended=$?
+    [ "$ended" = 3 ] && [ -d "$LOCK/owner.401.SunOct41215102026" ]
+  }
+  check preserve_unknown_owner
+  [ "$failures" = 0 ]
+)
 git config --global user.name ratchet-test
 git config --global user.email ratchet-test@example.invalid
 git config --global init.defaultBranch main
@@ -336,9 +401,12 @@ else fails "interrupt"; fi
 drop 2
 echo LITTER >>notes.txt
 run try -m "metric writes a file"
-if [ "$rc" -eq 3 ] && has "$err" "changed the work tree" && [ ! -e litter.txt ] && clean; then
-  ok "crash: a measurement that changes the work tree is reset and cleaned"
+if [ "$rc" -eq 3 ] && has "$err" "litter.txt" && has "$err" "git reset --keep" && [ -e litter.txt ] && grep -q LITTER notes.txt &&
+  [ "$(last_field 7)" = crash ]; then
+  ok "crash: files that changed during a trial are kept and named, and nothing is reset"
 else fails "litter"; fi
+rm -f litter.txt
+git reset -q --keep "$best"
 
 git commit -q --allow-empty -m "manual commit"
 drop 1

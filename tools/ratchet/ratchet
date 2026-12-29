@@ -25,6 +25,7 @@ WATCH_PGID=""
 IN_WAIT=0
 PENDING_SIGNAL=0
 LOCK_STAGE=""
+OWNER=""
 TMPF=""
 CAND=""
 DESC=""
@@ -78,7 +79,8 @@ Options:
   --dry-run             init, try: print what would happen; commit, reset and run nothing
   -h, --help            show this help
 
-Commands run with bash from the repository root, stdin from /dev/null, each in its own process
+Commands run with bash -o pipefail from the repository root, stdin from /dev/null, each in its own
+process
 group, which is killed on timeout. .ratchet/config is committed on the branch. These stay
 untracked: .ratchet/results.tsv (append only, tab separated: time commit metric median spread
 guard status description; status baseline, keep, discard, crash, guard-fail or scope-fail) and
@@ -249,9 +251,9 @@ run_bounded() {
   rm -f "$flag"
   set -m
   if [ "$out" = "$err" ]; then
-    "${BASH:-bash}" -c "$cmd" </dev/null >"$out" 2>&1 &
+    "${BASH:-bash}" -o pipefail -c "$cmd" </dev/null >"$out" 2>&1 &
   else
-    "${BASH:-bash}" -c "$cmd" </dev/null >"$out" 2>"$err" &
+    "${BASH:-bash}" -o pipefail -c "$cmd" </dev/null >"$out" 2>"$err" &
   fi
   pid=$!
   CHILD_PGID=$pid
@@ -459,11 +461,19 @@ safe_reset() {
   [ "$cur" = "$C_BRANCH" ] || die "on branch $cur, not $C_BRANCH; refusing to reset" 3
   git merge-base --is-ancestor "$C_START" "$BEST_FULL" || die "best kept commit is not on top of start; refusing to reset" 3
   git merge-base --is-ancestor "$BEST_FULL" HEAD || die "best kept commit is not an ancestor of HEAD; refusing to reset" 3
-  git reset -q --hard "$BEST_FULL"
+  [ "$(git rev-parse HEAD)" = "${CAND:-$BEST_FULL}" ] || die "HEAD moved; refusing to reset" 3
+  require_clean
+  git reset -q --keep "$BEST_FULL" || die "cannot reset safely" 3
+}
+
+proc_birth() {
+  local out
+  out=$(LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2>/dev/null) || return 0
+  printf '%s' "${out//[[:space:]:]/}"
 }
 
 acquire_lock() {
-  local other="" marker="" reason
+  local other="" marker="" reason birth="" current
   if [ -e "$LOCK" ]; then
     [ ! -L "$LOCK" ] || die "unexpected symlink at $LOCK" 3
     if [ -f "$LOCK/pid" ]; then
@@ -475,29 +485,39 @@ acquire_lock() {
       [ "$#" = 1 ] && [ -e "$1" ] || die "another ratchet is acquiring $LOCK" 3
       marker=$1
       other=${marker#"$LOCK/owner."}
+      if [[ "$other" = *.* ]]; then
+        birth=${other#*.}
+        other=${other%%.*}
+        [[ "$birth" =~ ^[a-zA-Z0-9]+$ ]] || die "invalid owner of $LOCK" 3
+      fi
     fi
     [[ "$other" =~ ^[1-9][0-9]*$ ]] || die "invalid owner of $LOCK" 3
-    if reason=$(LC_ALL=C kill -0 "$other" 2>&1) || [[ "$reason" != *"No such process"* ]]; then
+    if reason=$(LC_ALL=C kill -0 "$other" 2>&1); then
+      current=$(proc_birth "$other")
+      [ -n "$birth" ] && [ -n "$current" ] && [ "$birth" != "$current" ] ||
+        die "another ratchet (pid $other) is working in this work tree" 3
+    elif [[ "$reason" != *"No such process"* ]]; then
       die "another ratchet (pid $other) is working in this work tree" 3
     fi
   fi
+  birth=$(proc_birth "$$")
+  OWNER=owner.$$${birth:+.$birth}
   LOCK_STAGE=$(mktemp -d "$RDIR/.lock.XXXXXX") || die "cannot stage $LOCK" 3
   if [ -n "$marker" ]; then
     # Exactly one contender can rename the dead owner's marker.
-    mv "$marker" "$LOCK/owner.$$" || die "cannot reclaim $LOCK" 3
+    mv "$marker" "$LOCK/$OWNER" || die "cannot reclaim $LOCK" 3
     return
   fi
   # Rename onto the fixed basename. A nonempty directory cannot be replaced.
   # Empty directories stay invisible to Git even if killed before publication.
-  mkdir -p "$LOCK_STAGE/lock/owner.$$" || die "cannot stage $LOCK" 3
+  mkdir -p "$LOCK_STAGE/lock/$OWNER" || die "cannot stage $LOCK" 3
   mv "$LOCK_STAGE/lock" "$RDIR/" || die "cannot acquire $LOCK" 3
 }
 
-# collect_changes fills CHANGED (every changed path, both sides of a rename) and UNTRACKED.
+# collect_changes fills CHANGED (every changed path, both sides of a rename).
 collect_changes() {
   local entry xy p
   CHANGED=()
-  UNTRACKED=()
   git status --porcelain -z --untracked-files=all >"$TMPF" || die "git status failed" 3
   while IFS= read -r -d '' entry; do
     xy=${entry:0:2}
@@ -508,7 +528,6 @@ collect_changes() {
       esac
     fi
     CHANGED+=("$p")
-    [ "$xy" != "??" ] || UNTRACKED+=("$p")
     case "$xy" in
       R* | C*)
         IFS= read -r -d '' p || :
@@ -518,16 +537,12 @@ collect_changes() {
   done <"$TMPF"
 }
 
-# remove_leftovers deletes the untracked files listed in UNTRACKED (never ratchet state); they
-# were created after the work tree was last clean, by the candidate or the measured commands.
-remove_leftovers() {
-  local p
-  for p in ${UNTRACKED[@]+"${UNTRACKED[@]}"}; do
-    case "$p" in
-      "$RDIR" | "$RDIR"/* | */) continue ;;
-    esac
-    rm -f -- "$p"
-  done
+require_clean() {
+  collect_changes
+  if [ "${#CHANGED[@]}" -gt 0 ]; then
+    printf '  %s\n' "${CHANGED[@]}" >&2
+    die "these files changed while the trial ran and may be the work of someone else; nothing was reset. Move or commit them elsewhere, then run: git reset --keep $(short "$BEST_FULL")" 3
+  fi
 }
 
 list_some() { # words: at most 5, then a count
@@ -588,9 +603,9 @@ on_exit() {
   if [ -n "$CHILD_PGID" ]; then kill -KILL -- "-$CHILD_PGID" 2>/dev/null || :; fi
   if [ -n "$WATCH_PGID" ]; then kill -KILL -- "-$WATCH_PGID" 2>/dev/null || :; fi
   if [ -n "$LOCK_STAGE" ]; then
-    if [ -e "$LOCK/owner.$$" ]; then mv "$LOCK" "$LOCK_STAGE/" || :; fi
-    if [ -f "$LOCK_STAGE/lock/owner.$$" ]; then rm -f "$LOCK_STAGE/lock/owner.$$"; fi
-    rmdir "$LOCK_STAGE/lock/owner.$$" "$LOCK_STAGE/lock" "$LOCK_STAGE" 2>/dev/null || :
+    if [ -e "$LOCK/$OWNER" ]; then mv "$LOCK" "$LOCK_STAGE/" || :; fi
+    if [ -f "$LOCK_STAGE/lock/$OWNER" ]; then rm -f "$LOCK_STAGE/lock/$OWNER"; fi
+    rmdir "$LOCK_STAGE/lock/$OWNER" "$LOCK_STAGE/lock" "$LOCK_STAGE" 2>/dev/null || :
   fi
   if [ -n "$TMPF" ]; then rm -f "$TMPF"; fi
 }
@@ -613,9 +628,7 @@ handle_interrupt() {
   case "$PHASE" in
     try)
       if [ -n "$CAND" ]; then
-        collect_changes
         safe_reset
-        remove_leftovers
         log_row "$(short "$CAND")" - - - - crash "$DESC (interrupted)"
       fi
       ;;
@@ -644,9 +657,7 @@ rollback_init() {
   local cur
   cur=$(git symbolic-ref -q --short HEAD || :)
   if [ "$cur" = "$INIT_BRANCH" ]; then
-    collect_changes
-    remove_leftovers
-    git reset -q --hard
+    # A checkout carries changed files along and refuses to overwrite one.
     if [ "$C_BASE" = "(detached)" ]; then
       git checkout -q --detach "$C_START"
     else
@@ -822,7 +833,7 @@ cmd_init() {
   fi
   collect_changes
   if [ "${#CHANGED[@]}" -gt 0 ]; then
-    say "baseline: the guard or metric changed the work tree ($(list_some "${CHANGED[@]}")); ignore their outputs in .gitignore"
+    say "baseline: files changed while the guard and metric ran ($(list_some "${CHANGED[@]}")); they are kept. Ignore outputs of the commands in .gitignore, and start with a clean work tree that nobody else edits"
     rollback_init
     say "removed $branch and returned to $C_BASE"
     exit 3
@@ -844,8 +855,10 @@ reject() {
   local commit=-
   if [ -n "$CAND" ]; then commit=$(short "$CAND"); fi
   collect_changes
+  if [ "${#CHANGED[@]}" -gt 0 ]; then
+    log_row "$commit" "$2" "$3" "$4" "$5" crash "$DESC (files changed during the trial, not reset)"
+  fi
   safe_reset
-  remove_leftovers
   log_row "$commit" "$2" "$3" "$4" "$5" "$1" "$DESC"
   CAND=""
   printf '%s metric=%s best=%s floor=%s trial=%s/%s\n' "$1" "$3" "$BEST" "$FLOOR" "$TRIAL" "$C_BUDGET"
@@ -933,7 +946,7 @@ cmd_try() {
   fi
   collect_changes
   if [ "${#CHANGED[@]}" -gt 0 ]; then
-    say "crash: the guard or metric changed the work tree ($(list_some "${CHANGED[@]}")); ignore their outputs in .gitignore"
+    say "crash: files changed while the guard and metric ran ($(list_some "${CHANGED[@]}")); ignore outputs of the commands in .gitignore"
     reject crash "$M_VALUES" "$M_MEDIAN" "$M_SPREAD" pass 3
   fi
   if improved "$M_MEDIAN" "$BEST" "$FLOOR"; then

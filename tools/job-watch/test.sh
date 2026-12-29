@@ -63,6 +63,99 @@ group_count() {
 
 jdir() { printf '%s/jobs/%s' "$AGENT_DRY_STATE" "$1"; }
 
+# Change a synthetic record at the signal or poll boundary. Keep the fake
+# process group outside the jobs tree inspected by cleanup.
+sed '/^main "\$@"$/d' "$TOOL" >"$tmp/functions"
+# shellcheck disable=SC2329 # The sourced commands call the stubs indirectly.
+record_race() (
+  # shellcheck disable=SC1091
+  source "$tmp/functions"
+  local test_root="$tmp/$1/jobs"
+  jobs_root() { echo "$test_root"; }
+  local d root
+  root=$(jobs_root)
+  d="$root/build"
+  mkdir -p "$d"
+  echo first >"$d/cmd"
+  echo 101 >"$d/pid"
+  echo 101 >"$d/pgid"
+  echo old >"$d/birth"
+  proc_birth() {
+    if [ "$1" = 101 ] && [ -f "$d/reused" ]; then echo new; else echo old; fi
+  }
+  proc_pgid() { echo 101; }
+  group_count() {
+    if [ "$test_root" = "$tmp/log/jobs" ]; then
+      replace_job
+      echo replacement-log >"$d/log"
+    fi
+    if [ -f "$d/reused" ]; then echo 1; else echo 0; fi
+  }
+  replace_job() {
+    echo second >"$d/cmd"
+    echo new >"$d/birth"
+  }
+  kill() {
+    if [ "$1" = -KILL ]; then touch "$d/killed"; fi
+    if [ "$1" = -TERM ]; then
+      if [ "$test_root" = "$tmp/reused/jobs" ]; then touch "$d/reused"; else replace_job; fi
+    fi
+  }
+  sleep() { replace_job; echo 0 >"$d/exit"; }
+  case "$1" in
+    stop | reused) cmd_stop build --grace 0 ;;
+    wait) cmd_wait build ;;
+    log) echo 0 >"$d/exit"; echo first-log >"$d/log"; cmd_wait build ;;
+    owner | unreadable)
+      (reserve_start "$root" build; trap - EXIT)
+      if [ "$1" = owner ]; then
+        proc_birth() { echo new; }
+      else
+        proc_birth() { :; }
+      fi
+      reserve_start "$root" build
+      ;;
+  esac
+)
+
+rc=0
+record_race stop >"$tmp/out" 2>"$tmp/err" || rc=$?
+if [ "$rc" = 1 ] && [ ! -e "$tmp/stop/jobs/build/stopped" ] &&
+  [ ! -e "$tmp/stop/jobs/build/ended" ] && [ ! -e "$tmp/stop/jobs/build/exit" ]; then
+  ok "stop leaves a replacement untouched"
+else
+  bad "stop leaves a replacement untouched" "rc=$rc out=$(cat "$tmp/out")"
+fi
+rc=0
+record_race reused >"$tmp/out" 2>"$tmp/err" || rc=$?
+if [ "$rc" = 1 ] && [ ! -e "$tmp/reused/jobs/build/killed" ]; then
+  ok "stop checks the live birth before escalating"
+else
+  bad "stop checks the live birth before escalating" "rc=$rc"
+fi
+rc=0
+record_race wait >"$tmp/out" 2>"$tmp/err" || rc=$?
+if [ "$rc" = 1 ] && grep -q 'replaced' "$tmp/err" && [ ! -s "$tmp/out" ]; then
+  ok "wait refuses a replacement with a reused PID"
+else
+  bad "wait refuses a replacement with a reused PID" "rc=$rc out=$(cat "$tmp/out")"
+fi
+rc=0
+record_race log >"$tmp/out" 2>"$tmp/err" || rc=$?
+if [ "$rc" = 1 ] && grep -q 'replaced' "$tmp/err" && ! grep -q replacement-log "$tmp/out"; then
+  ok "wait refuses a replacement during log output"
+else
+  bad "wait refuses a replacement during log output" "rc=$rc out=$(cat "$tmp/out")"
+fi
+if record_race owner 2>"$tmp/err"; then
+  ok "start reclaims a reservation after PID reuse"
+else
+  bad "start reclaims a reservation after PID reuse" "$(cat "$tmp/err")"
+fi
+rc=0
+record_race unreadable 2>"$tmp/err" || rc=$?
+expect_rc "start keeps a reservation when birth is unreadable" 1
+
 # --help contract and usage errors
 run --help
 if [ "$rc" -eq 0 ] && [ "$(head -n1 "$tmp/out")" = "Usage: job-watch start --name <name> [--dry-run] -- <command> [args...]" ]; then

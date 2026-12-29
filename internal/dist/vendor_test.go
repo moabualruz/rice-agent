@@ -126,6 +126,31 @@ func TestVendorCopiesWithChecksumsAndDetectsDrift(t *testing.T) {
 	}
 }
 
+func TestVendorInterruptedCopy(t *testing.T) {
+	root, repo := fixtureRoot(t), t.TempDir()
+	vars := vendorVars(root, t.TempDir())
+	vars["PATH"] = t.TempDir()
+	if code, _, msg := run(t, vars, "vendor", "dfx-hello", "--into", repo); code != 0 {
+		t.Fatal(msg)
+	}
+	marker := filepath.Join(repo, VendorDir, "vendor.pending")
+	writeFile(t, marker, `{"tool":"dfx-active","path":"v/B"}`, 0o600)
+	writeFile(t, filepath.Join(repo, "v/B"), "new", 0o755)
+	code, out, msg := run(t, vars, "vendor", "--check", repo)
+	if code != 1 || !strings.Contains(msg, "vendor dfx-active") || !strings.Contains(msg, "--as 'v/B'") {
+		t.Errorf("incomplete vendor check: %d %s %s", code, out, msg)
+	}
+	if code, _, _ := run(t, vars, "vendor", "dfx-hello", "--into", repo); code == 0 {
+		t.Error("unrelated copy cleared an unfinished install")
+	}
+	if code, _, msg := run(t, vars, "vendor", "dfx-active", "--into", repo, "--as", "v/B"); code != 0 || exists(marker) {
+		t.Fatalf("retry failed to finish installation: %d %s", code, msg)
+	}
+	if code, _, msg := run(t, vars, "vendor", "--check", repo); code != 0 {
+		t.Fatal(msg)
+	}
+}
+
 func TestVendorRefusals(t *testing.T) {
 	root := fixtureRoot(t)
 	home := tempDir(t)

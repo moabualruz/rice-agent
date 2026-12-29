@@ -29,7 +29,7 @@
   "dry_run": "--dry-run",
   "exit_codes": {
     "0": "success: checks passed, status, runs or log printed, merged, or dry-run plan printed",
-    "1": "negative result: a check failed or none reported, nothing found, merge refused or rejected",
+    "1": "negative result: a check failed or none reported, nothing found, merge refused, rejected or unknown",
     "2": "usage error, including merge without --match-head or --method",
     "3": "environment failure: missing gh or jq, auth failed in every mode, repo unresolved, gh error",
     "4": "checks still pending: --timeout expired while watching, or pending without --watch"

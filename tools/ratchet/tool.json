@@ -31,7 +31,7 @@
     "0": "try: keep, or with --dry-run the plan for an in-scope candidate; init: baseline recorded; status, finish: printed",
     "1": "try: discard, guard-fail or scope-fail (with --dry-run: would scope-fail); init: guard failed at the baseline; finish: nothing kept",
     "2": "usage error, including try without a candidate change",
-    "3": "crash (metric failed, timed out or printed no number) or environment error (git missing, not a work tree, dirty at init, wrong branch, branch moved)",
+    "3": "crash (metric failed, timed out, printed no number, or files changed meanwhile, which are kept) or environment error (git missing, not a work tree, dirty at init, wrong branch, branch moved)",
     "4": "try: trial budget exhausted; nothing is run or changed"
   },
   "platforms": [

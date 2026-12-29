@@ -27,6 +27,8 @@ Commands:
   merge <pr> --match-head <sha> --method merge|squash|rebase [--dry-run]
                                  merge only when the PR head equals <sha> (full 40-character SHA);
                                  gh pr merge --match-head-commit makes GitHub refuse a moved head
+                                 after a failed request, check the head, state and merge commit
+                                 and report unknown if the outcome cannot be confirmed
 
   <pr> is a number, owner/name#N or a pull request URL.
 
@@ -47,7 +49,7 @@ waits up to 120 seconds for one to attach, then reports it.
 
 Exit codes:
   0  success: checks passed, status or runs or log printed, merged, or dry-run plan printed
-  1  negative result: a check failed or none reported, nothing found, merge refused or rejected
+  1  negative result: a check failed or none reported, nothing found, merge refused, rejected or unknown
   2  usage error
   3  environment failure: missing gh or jq, authentication failed in every mode, repository
      unresolved, other gh or network error
@@ -745,20 +747,31 @@ cmd_merge() {
     merge_report would-merge "dry run: would run gh pr merge ${PR} --repo ${REPO} --${METHOD} --match-head-commit ${MATCH_HEAD}"
     return 0
   fi
+  local failed=0 commit
   if ! gh_call pr merge "${PR}" --repo "${REPO}" "--${METHOD}" --match-head-commit "${MATCH_HEAD}"; then
     show_err
-    [ "${AUTH_FAILED}" = 0 ] || die 3 "merge: authentication failed (tried: ${AUTH_TRIED}); check gh auth status"
-    merge_report rejected "gh pr merge failed; nothing was merged by pr-flow"
-    return 1
+    failed=1
+    if [ "${AUTH_FAILED}" != 0 ]; then failed=3; fi
   fi
-  if gh_call pr view "${PR}" --repo "${REPO}" --json state,mergeCommit; then
-    state="$(jq -r '.state // ""' "${WORK}/out")"
+  if gh_call pr view "${PR}" --repo "${REPO}" --json state,headRefOid,mergeCommit &&
+     state="$(jq -er --arg head "${MATCH_HEAD}" 'select((.headRefOid | ascii_downcase) == $head) | .state' "${WORK}/out" 2>/dev/null)"; then
     if [ "${state}" = MERGED ]; then
-      merge_report merged "merged with --${METHOD} at head ${MATCH_HEAD}" "$(jq -r '.mergeCommit.oid // ""' "${WORK}/out")"
+      if commit="$(jq -er '.mergeCommit.oid | select(test("^[a-fA-F0-9]{40}$"))' "${WORK}/out" 2>/dev/null)"; then
+        merge_report merged "merged with --${METHOD} at head ${MATCH_HEAD}" "${commit}"
+        return 0
+      fi
+    elif [ "${state}" = OPEN ] || [ "${state}" = CLOSED ]; then
+      if [ "${failed}" != 0 ]; then
+        merge_report rejected "gh pr merge failed; the pull request is ${state}"
+        return "${failed}"
+      fi
+      merge_report requested "gh accepted the merge; the pull request is still ${state} (merge queue or pending requirements)"
       return 0
     fi
-    merge_report requested "gh accepted the merge; the pull request is still ${state} (merge queue or pending requirements)"
-    return 0
+  fi
+  if [ "${failed}" != 0 ]; then
+    merge_report unknown "gh pr merge failed; could not confirm the outcome at head ${MATCH_HEAD}"
+    return "${failed}"
   fi
   merge_report requested "gh accepted the merge; the follow-up state read failed"
 }

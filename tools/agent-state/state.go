@@ -354,6 +354,10 @@ func withIndexLock(cfg config, fn func(*registryIndex) int) int {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return exitBlocked
 	}
+	if err := recoverBundle(cfg); err != nil {
+		fmt.Fprintln(os.Stderr, "agent-state: cannot recover interrupted bundle replacement")
+		return exitBlocked
+	}
 	idx, err := loadIndex(cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "agent-state: registry is invalid or unavailable")

@@ -37,11 +37,12 @@ Options:
   -h, --help           show this help
 
 A finished job with the same name is replaced by start; a running one is refused.
+Wait and stop follow the original start. Wait reports an error if its record is replaced.
 
 Exit codes:
   0  start: started; status: running or exited 0; wait: job exited 0; stop: group ended or
      nothing to stop; list: listed
-  1  start: name still running; status: exited non-zero or lost; wait: job lost;
+  1  start: name still running; status: exited non-zero or lost; wait: job lost or replaced;
      stop: refused (group identity changed) or the group survived SIGKILL
   2  usage error or unknown job name
   3  environment failure: missing dependency, unwritable state, or the job did not start
@@ -130,11 +131,15 @@ fmt_elapsed() {
   fi
 }
 
-# Only a confirmed missing process makes a startup reservation stale.
+# Old PID-only reservations and unreadable births need a confirmed missing process.
 start_occupied() {
-  local reason
-  [[ "$1" =~ ^[1-9][0-9]*$ ]] || return 0
-  reason=$(LC_ALL=C kill -0 "$1" 2>&1) || [[ "$reason" != *"No such process"* ]]
+  local reason pid=${1%%.*} birth
+  [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 0
+  if [[ "$1" = *.?* ]]; then
+    birth=$(proc_birth "$pid")
+    if [ -n "$birth" ] && [ "$birth" != "${1#*.}" ]; then return 1; fi
+  fi
+  reason=$(LC_ALL=C kill -0 "$pid" 2>&1) || [[ "$reason" != *"No such process"* ]]
 }
 
 # load_job NAME sets JDIR, J_* fields and STATE (running, exited or lost) plus NOTE.
@@ -142,6 +147,7 @@ start_occupied() {
 load_job() {
   local owner
   JDIR="$(jobs_root)/$1"
+  readv J_OWNER starter
   [ -f "$JDIR/cmd" ] || return 1
   readv J_PID pid
   readv J_BIRTH birth
@@ -166,7 +172,7 @@ load_job() {
   fi
   if [ -z "$J_PID" ]; then
     for owner in "${JDIR%/*}/.$1.start"/*; do
-      if [ -d "$owner" ] && [ "${owner##*/}" != "$$" ] && start_occupied "${owner##*/}"; then
+      if [ -d "$owner" ] && [ "${owner##*/}" != "${START_OWNER:-}" ] && start_occupied "${owner##*/}"; then
         STATE="running"
         NOTE="starting; waiting for pid"
         return 0
@@ -194,6 +200,21 @@ load_job() {
     NOTE="the job ended without recording an exit status"
   fi
   return 0
+}
+
+# A waiter can first see a startup reservation before the runner publishes its PID.
+check_start() {
+  local starter pid birth expected="$3.$4"
+  readv starter starter
+  if [ "$starter" != "$2" ] || [ "$J_OWNER" != "$2" ]; then
+    die "job '$1' was replaced" 1
+  fi
+  [ -n "$3" ] || return 0
+  readv pid pid
+  readv birth birth
+  if [ "$pid.$birth" != "$expected" ] || [ "$J_PID.$J_BIRTH" != "$expected" ]; then
+    die "job '$1' was replaced" 1
+  fi
 }
 
 elapsed_s() {
@@ -239,11 +260,15 @@ print_status() { # name tail max_bytes
     else
       printf 'log: %s (%s lines)\n' "$JDIR/log" "$lines"
     fi
-    if [ "$max_bytes" -gt 0 ]; then
-      tail -n "$tail_n" "$JDIR/log" | tail -c "$max_bytes"
-    else
-      tail -n "$tail_n" "$JDIR/log"
-    fi
+    # Open the log before checking identity so a later start cannot redirect tail.
+    {
+      if [ "${4:-}" = wait ]; then check_start "$name" "$J_OWNER" "$J_PID" "$J_BIRTH"; fi
+      if [ "$max_bytes" -gt 0 ]; then
+        tail -n "$tail_n" | tail -c "$max_bytes"
+      else
+        tail -n "$tail_n"
+      fi
+    } <"$JDIR/log"
   else
     printf 'log: %s (%s lines)\n' "$JDIR/log" "$lines"
   fi
@@ -252,12 +277,13 @@ print_status() { # name tail max_bytes
 # --- subcommands -----------------------------------------------------------------------------
 
 release_start() {
-  rmdir "$START_LOCK/$$" "$START_LOCK" 2>/dev/null || :
+  rmdir "$START_LOCK/$START_OWNER" "$START_LOCK" 2>/dev/null || :
 }
 
 reserve_start() {
   local root=$1 name=$2 owner stage
   START_LOCK="$root/.$name.start"
+  START_OWNER="$$.$(proc_birth "$$")"
   for owner in "$START_LOCK"/*; do
     [ -d "$owner" ] || continue
     if start_occupied "${owner##*/}"; then
@@ -269,9 +295,9 @@ reserve_start() {
   # Rename into the parent so the PID is visible from the instant we acquire
   # the name. A nonempty directory cannot be replaced on either BSD or GNU.
   stage=$(mktemp -d "$root/.start.XXXXXX") || die "cannot stage start" 3
-  mkdir -p "$stage/.$name.start/$$" || die "cannot stage start" 3
+  mkdir -p "$stage/.$name.start/$START_OWNER" || die "cannot stage start" 3
   if ! mv "$stage/.$name.start" "$root/" 2>/dev/null; then
-    rmdir "$stage/.$name.start/$$" "$stage/.$name.start" "$stage" || :
+    rmdir "$stage/.$name.start/$START_OWNER" "$stage/.$name.start" "$stage" || :
     if [ -d "$START_LOCK" ] || { load_job "$name" && [ "$STATE" = running ]; }; then
       die "job '$name' is still running (starting)" 1
     fi
@@ -328,12 +354,13 @@ cmd_start() {
     return 0
   fi
   if [ -d "$JDIR" ]; then
-    rm -f "$JDIR"/pid "$JDIR"/birth "$JDIR"/pgid "$JDIR"/cmd "$JDIR"/cwd "$JDIR"/log \
+    rm -f "$JDIR"/starter "$JDIR"/pid "$JDIR"/birth "$JDIR"/pgid "$JDIR"/cmd "$JDIR"/cwd "$JDIR"/log \
       "$JDIR"/exit "$JDIR"/started "$JDIR"/ended "$JDIR"/stopped
   fi
   mkdir -p "$JDIR" 2>/dev/null || die "cannot create $JDIR" 3
   : >"$JDIR/log" 2>/dev/null || die "cannot write $JDIR/log" 3
   write_atomic "$JDIR/cwd" "$PWD"
+  write_atomic "$JDIR/starter" "$START_OWNER"
   write_atomic "$JDIR/cmd" "$(quote_words "$@")"
   self=${BASH_SOURCE[0]}
   case "$self" in
@@ -344,7 +371,7 @@ cmd_start() {
   # exits at once, so the runner is not a child of the caller.
   (
     set -m
-    "${BASH:-bash}" "$self" __run "$JDIR" "$START_LOCK" "$$" "$@" </dev/null >>"$JDIR/log" 2>&1 &
+    "${BASH:-bash}" "$self" __run "$JDIR" "$START_LOCK" "$START_OWNER" "$@" </dev/null >>"$JDIR/log" 2>&1 &
   ) </dev/null >/dev/null 2>&1
   i=0
   while [ ! -f "$JDIR/pid" ] && [ "$i" -lt "$START_WAIT_TENTHS" ]; do
@@ -369,13 +396,14 @@ cmd_run() {
   START_LOCK=$2
   # Pin the reservation if the starter dies. A late runner whose starter
   # already lost the reservation must never write into a newer job.
-  mkdir "$START_LOCK/$$" || exit 3
+  birth=$(proc_birth "$$")
+  START_OWNER="$$.$birth"
+  mkdir "$START_LOCK/$START_OWNER" || exit 3
   trap release_start EXIT
   [ -d "$START_LOCK/$3" ] || exit 3
   shift 3
   trap '' HUP
   trap ':' TERM INT
-  birth=$(proc_birth "$$")
   pgid=$(proc_pgid "$$")
   write_atomic "$JDIR/started" "$(date +%s)"
   write_atomic "$JDIR/birth" "$birth"
@@ -444,9 +472,13 @@ cmd_status() {
 }
 
 cmd_wait() {
-  local deadline now delay remaining
+  local deadline now delay remaining starter pid birth
   parse_view_opts wait "$@"
   load_job "$V_NAME" || die "no such job: $V_NAME (job-watch list shows jobs)"
+  starter=$J_OWNER
+  pid=$J_PID
+  birth=$J_BIRTH
+  check_start "$V_NAME" "$starter" "$pid" "$birth"
   now=$(date +%s)
   deadline=$((now + V_TIMEOUT))
   delay=0.1
@@ -454,7 +486,8 @@ cmd_wait() {
     now=$(date +%s)
     remaining=$((deadline - now))
     if [ "$remaining" -le 0 ]; then
-      print_status "$V_NAME" "$V_TAIL" "$V_MAX"
+      print_status "$V_NAME" "$V_TAIL" "$V_MAX" wait
+      check_start "$V_NAME" "$starter" "$pid" "$birth"
       printf '%s: %s still running after %ss\n' "$PROG" "$V_NAME" "$V_TIMEOUT" >&2
       return 4
     fi
@@ -468,14 +501,30 @@ cmd_wait() {
       0.5) delay=1 ;;
       *) delay=2 ;;
     esac
-    load_job "$V_NAME" || die "job record $V_NAME vanished" 3
+    load_job "$V_NAME" || die "job record $V_NAME vanished or was replaced" 3
+    check_start "$V_NAME" "$starter" "$pid" "$birth"
+    if [ -z "$pid" ]; then
+      pid=$J_PID
+      birth=$J_BIRTH
+    fi
   done
-  print_status "$V_NAME" "$V_TAIL" "$V_MAX"
+  print_status "$V_NAME" "$V_TAIL" "$V_MAX" wait
+  check_start "$V_NAME" "$starter" "$pid" "$birth"
   if [ "$STATE" = exited ]; then
     return "$J_EXIT"
   fi
   printf '%s: %s is lost: %s\n' "$PROG" "$V_NAME" "$NOTE" >&2
   return 1
+}
+
+signal_group() {
+  local current
+  check_start "$1" "$J_OWNER" "$J_PID" "$J_BIRTH"
+  current=$(proc_birth "$J_PID")
+  if [ -n "$current" ] && [ "$current" != "$J_BIRTH" ]; then
+    die "job '$1' pid $J_PID was reused; refusing to signal" 1
+  fi
+  kill "-$2" -- "-$J_PGID" 2>/dev/null || :
 }
 
 cmd_stop() {
@@ -534,7 +583,9 @@ cmd_stop() {
       "$target" "$members" "$grace"
     return 0
   fi
-  kill -TERM -- "-$target" 2>/dev/null || :
+  # Exclude new starts through the final metadata write, including after TERM.
+  reserve_start "$(jobs_root)" "$name"
+  signal_group "$name" TERM
   i=0
   while [ "$(group_count "$target")" -gt 0 ] && [ "$i" -lt $((grace * 5)) ]; do
     sleep 0.2
@@ -542,13 +593,14 @@ cmd_stop() {
   done
   if [ "$(group_count "$target")" -gt 0 ]; then
     sig="KILL"
-    kill -KILL -- "-$target" 2>/dev/null || :
+    signal_group "$name" KILL
     i=0
     while [ "$(group_count "$target")" -gt 0 ] && [ "$i" -lt 10 ]; do
       sleep 0.2
       i=$((i + 1))
     done
   fi
+  check_start "$name" "$J_OWNER" "$J_PID" "$J_BIRTH"
   write_atomic "$JDIR/stopped" "SIG$sig by job-watch stop at $(date +%s)"
   if [ ! -f "$JDIR/exit" ]; then
     if [ "$sig" = KILL ]; then

@@ -538,6 +538,21 @@ out_has "already-merged"
 no_merge
 end
 
+begin "lost merge response reconciles the exact head"
+run "STUB_PR_VIEW=pr-pass.json pr-merged.json" STUB_MERGE_FAIL=lost "${TOOL}" merge acme/widgets#42 --match-head "${HEAD_SHA}" --method squash --json
+rc_is 0
+json_is '.result == "merged" and .merge_commit == "0d1e2f3a4b5c6d7e8f90a1b2c3d4e5f6a7b8c9d0"'
+end
+
+begin "unreadable or mismatched merge result is unknown"
+jq --arg head "${OTHER_SHA}" '.headRefOid = $head' "${FIX}/pr-merged.json" >"${TMP}/fix/other.json"
+for view in absent.json "${TMP}/fix/other.json"; do
+  run "STUB_PR_VIEW=pr-pass.json ${view}" STUB_MERGE_FAIL=lost "${TOOL}" merge acme/widgets#42 --match-head "${HEAD_SHA}" --method squash --json
+  rc_is 1
+  json_is '.result == "unknown"'
+done
+end
+
 begin "merge rejected by gh exits 1 and shows the reason"
 run STUB_PR_VIEW=pr-pass.json "STUB_MERGE_FAIL=Pull request is not mergeable: the base branch policy prohibits the merge" \
   "${TOOL}" merge 42 --repo acme/widgets --match-head "${HEAD_SHA}" --method squash

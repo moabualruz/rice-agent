@@ -293,3 +293,83 @@ func TestRound5ArchiveStubWriteFailureRestoresExactTree(t *testing.T) {
 		t.Fatalf("archive rollback changed the prior tree\nbefore: %#v\nafter:  %#v", before, after)
 	}
 }
+
+func TestInterruptedBundleReplacement(t *testing.T) {
+	for _, operation := range []string{"archive", "restore"} {
+		t.Run(operation, func(t *testing.T) {
+			cfg, bundle, plan := archiveFixture(t)
+			archive := func() int {
+				return archiveCommand(cfg, []string{bundle, "--apply", "--plan", plan.ID}, io.Discard, io.Discard)
+			}
+			if operation == "restore" && archive() != exitOK {
+				t.Fatal("could not prepare archived stub")
+			}
+			before, err := treeFingerprint(bundle)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Interrupt after moving the original but before publishing its replacement.
+			rename := renameStatePath
+			renameStatePath = func(from, to string) error {
+				err := rename(from, to)
+				if from == bundle && err == nil {
+					panic("interrupted")
+				}
+				return err
+			}
+			func() {
+				defer func() {
+					renameStatePath = rename
+					if got := recover(); got != "interrupted" {
+						t.Fatalf("did not reach the interruption point: %v", got)
+					}
+				}()
+				if operation == "archive" {
+					archive()
+				} else {
+					restoreCommand(cfg, []string{bundle}, io.Discard, io.Discard)
+				}
+			}()
+			if _, err := os.Lstat(bundle); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("expected missing bundle")
+			}
+			if operation == "restore" {
+				run := archiveExec
+				archiveExec = func(name string, args, env []string) ([]byte, error) {
+					if args[0] == "snapshots" {
+						return []byte(`[{"id":"aaaaaaaa"}]`), nil
+					}
+					return run(name, args, env)
+				}
+				if code := verifyCommand(cfg, []string{"bundle"}, io.Discard, io.Discard); code != exitOK {
+					t.Fatalf("verify did not recover the archived stub: %d", code)
+				}
+			}
+			code := withIndexLock(cfg, func(*registryIndex) int {
+				got, _, err := resolveBundle(cfg, "bundle")
+				if err != nil || got != bundle {
+					t.Fatalf("canonical bundle missing on restart: %v", err)
+				}
+				after, err := treeFingerprint(got)
+				if err != nil || after != before {
+					t.Fatal("original bundle changed")
+				}
+				return exitOK
+			})
+			if code != exitOK {
+				t.Fatalf("recovery returned %d", code)
+			}
+		})
+	}
+}
+
+func TestBundleLookupIgnoresAbandonedStage(t *testing.T) {
+	cfg, bundle, _ := archiveFixture(t)
+	stage := filepath.Join(filepath.Dir(bundle), ".agent-state-archive-123")
+	if err := os.Rename(bundle, stage); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := resolveBundle(cfg, "bundle"); err == nil {
+		t.Fatal("abandoned archive stage selected by bundle ID")
+	}
+}

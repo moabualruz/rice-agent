@@ -20,6 +20,7 @@ A finding is known only when rule, severity, file and code are equal, so an entr
 one and a finding whose severity goes up is new. --root DIR is the folder that the file paths of the report start
 with; default: the current folder. --update prints a new list for this report as JSON, keeping the reasons of
 entries that still match and an empty reason for new ones; FILE is never written.
+Both inputs are read once. Each file must contain one JSON value.
 Normal output: each new finding as SEVERITY CONFIDENCE RULE file:line, then one STALE line per rule and file,
 then known: N when N is above 0. Source text is never printed in normal output.
 
@@ -62,8 +63,8 @@ root="${root:-.}"
 r1="$(cd -- "$root" 2> /dev/null && pwd -P)" || r1="$root"
 r2="$(cd -- "$root" 2> /dev/null && pwd -L)" || r2="$root"
 
-# The list must be whole before the report is read: every entry names rule, severity, file, code, count and reason.
-status="$(jq -r --argjson update "$upd" '
+# Validate and classify the same two JSON values.
+out="$(jq -nr --slurpfile list "$list" --slurpfile report "$report" --arg r1 "$r1" --arg r2 "$r2" --argjson update "$upd" '
   def key: [.rule, .severity, .file, .code];
   def problem:
     if type != "object" then "a list entry is not an object"
@@ -79,6 +80,7 @@ status="$(jq -r --argjson update "$upd" '
     elif (.file | startswith("/")) or (.file | split("/") | any(. == ".."))
     then "a list entry has an absolute or .. file path"
     else empty end;
+  def list_status:
   if type != "object" then "the list is not a JSON object"
   elif (.findings | type) != "array" then "the list has no findings array"
   else
@@ -88,11 +90,8 @@ status="$(jq -r --argjson update "$upd" '
         ([.findings[] | key | tojson]) as $keys
         | if ($keys | unique | length) != ($keys | length) then "the list holds the same key twice" else "ok" end
       end
-  end' "$list" 2> /dev/null)" || status=''
-[ "$status" = ok ] || unusable "${status:-the list is not JSON}"
-
-# The report must be a gosec report: an Issues list, a Golang errors object that is empty, and a file count above 0.
-state="$(jq -r '
+  end;
+  def report_status:
   if type != "object" then "the report is not a JSON object"
   elif (.Issues | type) != "array" then "the report has no Issues list"
   elif (.["Golang errors"] | type) != "object" then "the report has no Golang errors object"
@@ -100,14 +99,10 @@ state="$(jq -r '
   elif (.Stats | type) != "object" then "the report has no usable Stats.files"
   elif (.Stats.files | type) != "number" or (.Stats.files < 1)
   then "the report has no usable Stats.files"
-  else "ok" end' "$report" 2> /dev/null)" || state=''
-[ "$state" = ok ] || unusable "${state:-the report is not JSON}"
-
-rc=0
-out="$(jq -r --slurpfile list "$list" --arg r1 "$r1" --arg r2 "$r2" --argjson update "$upd" '
+  else "ok" end;
   def text: [splits("\n") | sub("^ *[0-9]+: ?"; "") | gsub("[ \t]+"; " ") | ltrimstr(" ") | rtrimstr(" ") | select(. != "")] | join("\n");
   def rel: if startswith($r2 + "/") then ltrimstr($r2 + "/") else ltrimstr($r1 + "/") end;
-  def key: [.rule, .severity, .file, .code];
+  def classify:
   [.Issues[] | {
     rule: (.rule_id // ""),
     severity: (.severity // ""),
@@ -133,8 +128,17 @@ out="$(jq -r --slurpfile list "$list" --arg r1 "$r1" --arg r2 "$r2" --argjson up
         | group_by([.rule, .file])[]
         | "STALE \(.[0].rule) \(.[0].file): \(map(.left) | add)"] as $stale
       | $new[], $stale[], (if $acc.known > 0 then "known: \($acc.known)" else empty end)
-    end' "$report" 2> /dev/null)" || rc=$?
-[ "$rc" -eq 0 ] || unusable 'the report cannot be used'
+    end;
+  if ($list | length) != 1 then "expected one list"
+  elif ($report | length) != 1 then "expected one report"
+  elif ($list[0] | list_status) != "ok" then $list[0] | list_status
+  elif ($report[0] | report_status) != "ok" then $report[0] | report_status
+  else "ok", ($report[0] | classify) end' 2> /dev/null)" || unusable 'the list or report cannot be used'
+case "$out" in
+  ok) out='' ;;
+  ok$'\n'*) out="${out#*$'\n'}" ;;
+  *) unusable "$out" ;;
+esac
 
 if [ "$update" -eq 1 ]; then
   printf '%s\n' "$out"
