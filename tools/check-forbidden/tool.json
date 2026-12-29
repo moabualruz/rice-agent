@@ -41,6 +41,10 @@
     {
       "tool": "check-license-headers",
       "reason": "It fails on text that is there, not on a header that is missing"
+    },
+    {
+      "tool": "security-issue",
+      "reason": "It searches tracked files for listed text, security-issue publishes the findings of a scan on GitHub"
     }
   ],
   "origin": {
