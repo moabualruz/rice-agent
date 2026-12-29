@@ -16,7 +16,8 @@ The producer owns execution and cache reuse; this adapter never manufactures,
 imports or writes a producer cache. No Observe server is required.
 
 Retain the actual producer result, including failures, under the Git-owned
-rice-gates/<head>-<base>.json (mode 600), then validate producer, target and status.
+rice-gates/<head>-<base>.json (mode 600, replaced by rename), then validate producer, target
+and status.
 Configured missing/invalid producers or receipts fail closed, never fall back.
 Git-local environment variables are scrubbed before target lookup and execution.
 The consumer hook owns readiness checks and must run them before this tool.
@@ -64,7 +65,8 @@ fi
 command -v node >/dev/null 2>&1 || { printf '%s\n' 'git-canonical-gate: Node 24+ is required' >&2; exit 3; }
 exec node --input-type=module <<'NODE'
 // Structured target and receipt validation; Bash owns orchestration.
-import { realpathSync, existsSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';
+import { realpathSync, existsSync, writeFileSync, mkdirSync, renameSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
@@ -101,8 +103,13 @@ try {
   const owned = git('rev-parse', '--git-path', 'rice-gates');
   mkdirSync(owned, { recursive: true });
   const receiptPath = join(owned, `${target.head_sha}-${target.base_sha}.json`);
-  writeFileSync(receiptPath, JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600 });
-  chmodSync(receiptPath, 0o600);
+  const temp = join(owned, `${target.head_sha}-${target.base_sha}-${randomUUID()}.tmp`);
+  writeFileSync(temp, JSON.stringify(receipt, null, 2) + '\n', { mode: 0o600, flag: 'wx' });
+  try {
+    renameSync(temp, receiptPath);
+  } finally {
+    rmSync(temp, { force: true });
+  }
   if (receipt?.producer !== 'pr-verify-merge:repository-gate:v1' ||
       receipt.head_sha !== target.head_sha || receipt.base_sha !== target.base_sha ||
       (receipt.repository ?? receipt.base_repo) !== repository) throw new AdapterError('invalid canonical receipt target or producer');

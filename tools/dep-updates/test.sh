@@ -13,8 +13,61 @@ check() { # name want got
 holds() { case "$3" in *"$2"*) echo "dep-updates-test: $1: ok" ;; *) echo "dep-updates-test: $1: no '$2' in '$3'" >&2; fail=1 ;; esac; }
 lacks() { case "$3" in *"$2"*) echo "dep-updates-test: $1: '$2' is there" >&2; fail=1 ;; *) echo "dep-updates-test: $1: ok" ;; esac; }
 
+# Simulate a second writer between status and apply.
+(
+  cd "$tmp"
+  mkdir fake repo-stub output "$SEEN"
+  cat > fake/git <<'STUB'
+#!/usr/bin/env bash
+while [ "$1" = -c ]; do shift 2; done
+case "$1" in
+  rev-parse) pwd ;;
+  status|ls-files) ;;
+  apply)
+    case " $* " in
+      *" --reverse "*) cat > "$SEEN/undo" ;;
+      *) printf changed > ../input; exit "$APPLY_STATUS" ;;
+    esac ;;
+  reset) echo reset > "$SEEN/reset" ;;
+  diff) case " $* " in *" --cached "*) echo invalid ;; *) echo patch ;; esac ;;
+  *) exit 3 ;;
+esac
+STUB
+  chmod +x fake/git
+  cd repo-stub
+  for status in 1 0; do
+    printf original > ../input
+    rc=0
+    PATH="$tmp/fake:$PATH" APPLY_STATUS="$status" "$tool" check ../input 2> ../err || rc=$?
+    check "refuse invalid check $status" 1 "$rc"
+    if [ "$status" = 1 ]; then
+      holds 'failed apply' 'does not fit' "$(cat ../err)"
+      check 'failed apply leaves index alone' '' "$(cat "$SEEN/reset" "$SEEN/undo" 2>/dev/null || :)"
+    else
+      check 'undo only the applied bytes' original "$(cat "$SEEN/undo" 2>/dev/null || :)"
+    fi
+  done
+  echo '{}' > ../report
+  for file in deps.patch summary.md; do
+    echo previous > "../output/$file"
+    ln "../output/$file" "../$file"
+  done
+  PATH="$tmp/fake:$PATH" "$tool" resolve --out ../output --report ../report
+  for file in deps.patch summary.md; do
+    check "publish $file by rename" previous "$(cat "../$file")"
+  done
+  check 'publish the new patch' patch "$(cat ../output/deps.patch)"
+  mkdir -p ../blocked/summary.md
+  echo previous > ../blocked/deps.patch
+  rc=0
+  PATH="$tmp/fake:$PATH" "$tool" resolve --out ../blocked --report ../report 2> ../err || rc=$?
+  check 'summary publication failed' 3 "$rc"
+  check 'publish patch last' previous "$(cat ../blocked/deps.patch)"
+  exit "$fail"
+) || fail=1
+
 sum="sha512-$(printf 'A%.0s' $(seq 1 86))=="
-mkdir "$tmp/bin" "$SEEN"
+mkdir "$tmp/bin"
 cat > "$tmp/bin/npm" <<'NPM'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$SEEN/npm"; env > "$SEEN/env"

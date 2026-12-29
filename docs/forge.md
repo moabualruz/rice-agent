@@ -12,8 +12,11 @@ loop feature, or a person). ratchet never edits code and never loops by itself.
   is frozen.
 - guard: a correctness check (tests, build) that must pass before a metric counts.
 - metric: one scalar printed by a command, with a direction; repeated runs and a noise floor.
-- decision: keep only a strict improvement beyond the noise floor; otherwise revert to the last kept
-  commit; simpler code wins ties.
+- execution: the guard and metric run in the work tree with `pipefail`: a command fails when any part
+  of its pipe fails.
+- decision: keep only a strict improvement beyond the noise floor. Otherwise return to the last
+  kept commit. When files changed while the trial ran, they are listed and nothing is
+  reset: they may be the work of someone else.
 - budget: per-trial timeout and a total trial cap; stop when the budget is spent or the goal is met.
 - log: one append-only row per trial (commit, metric, status, description).
 - isolation and handoff: a dedicated branch; kept commits go to human review, never auto-merge.

@@ -108,7 +108,8 @@ verified. The GitHub repository rename is a coordinator step after this local mi
 | `security-findings` | a security scan should give one list of findings instead of three reports |
 | `security-issue` | findings of a scheduled scan should stay visible in one GitHub issue without a red run; private repositories only, it refuses others |
 | `host-run` | running a command or script on a configured remote host (fish-safe, stdin bound) |
-| `job-watch` | running and observing a long local job without hand-written poll loops |
+| `job-watch` | running and observing a long local job by name, with stop and wait bound to its original process |
+| `ratchet` | keeping a change only when a measured number got better. A command fails when any part of its pipe fails; files that someone else changed meanwhile are kept |
 | `pr-flow` | checking, watching and landing pull requests and workflow runs |
 | `repo-state` | one compact snapshot of a repository's branch, HEAD and dirty state |
 | `bao-run` | running a command with an OpenBao token that never reaches argv or output |

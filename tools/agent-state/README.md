@@ -7,6 +7,7 @@
 - Scratch defaults to a three-day lease. Expired scratch is eligible for a plan only after checks for Git dirt or unpushed commits, pins, open files and process cwd, live database lock PIDs, active ledger references, and unreadable data.
 - Ledger references are active when their recorded turn is within seven days. Configure `agent_state.active_ledger_days` to change that window.
 - Closed evidence has a 14-day local grace period. A GC plan may propose archive-then-stub candidates, but it never archives evidence itself. Each archive and stub requires `archive <bundle> --apply --plan <id>` with a matching reviewed plan.
+- Archive and in-place restore record the original bundle before moving it to trash. If interrupted before the replacement appears, the next command that takes the registry lock checks the original content and returns it to its path. Bundle lookup ignores abandoned staging directories.
 - `gc --apply --plan <id>` stages only scratch candidates in registry trash. It does not purge trash. Evidence candidates require the archive command.
 - Evidence snapshots use the configured restic repository and password reference. The default retention policy is 12 months for evidence snapshots. Goal ledgers are kept forever. The retention policy command also requires an apply plan.
 - Archive, verify, and restore refuse to run unless an archive repository and password reference are configured. Password retrieval uses `bao-run`; secret values are not stored or printed.

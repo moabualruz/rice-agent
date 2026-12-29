@@ -126,9 +126,12 @@ rice-agent vendor check-no-dashes --into <repo> --as scripts/check-no-dashes.sh
 rice-agent vendor --check <repo>
 ```
 
-The repository gains `.rice-agent/vendor.json` (source, ref, files) and `.rice-agent/SHA256SUMS`, which
+The repository gains `.agent-dry/vendor.json` (source, ref, files) and `.agent-dry/SHA256SUMS`, which
 `sha256sum -c` or `shasum -a 256 -c` verifies from the repository root without rice-agent installed.
 `vendor --check` reports integrity failures and copies that are behind the canonical tool.
+If a copy stops before verification finishes, `.agent-dry/vendor.pending` identifies the tool and
+path. `vendor --check` refuses the incomplete installation. Repeat the reported copy command,
+then run `vendor --check` again.
 
 ## Lifecycle
 

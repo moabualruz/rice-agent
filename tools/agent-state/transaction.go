@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 )
 
 type stateBefore struct {
@@ -22,6 +23,84 @@ type stateBefore struct {
 }
 
 var renameStatePath = os.Rename
+
+type bundleMove struct {
+	Bundle string `json:"bundle"`
+	Trash  string `json:"trash"`
+	Tree   string `json:"tree_sha256"`
+}
+
+func bundleMovePath(cfg config) string {
+	return filepath.Join(registryPath(cfg), "bundle-move.json")
+}
+
+// The registry lock permits only one pending replacement. Leave its record
+// intact if the original cannot be moved back immediately.
+func (tx *stateTransaction) replaceBundle(idx registryIndex, bundle, trash, stage, tree string) error {
+	record := bundleMovePath(tx.cfg)
+	if err := writeJSONAtomic(record, bundleMove{bundle, trash, tree}, 0o600); err != nil {
+		return err
+	}
+	if len(protectionCheck(tx.cfg, idx, bundle)) != 0 {
+		return errors.Join(errArchiveBlocked, os.Remove(record))
+	}
+	if err := renameStatePath(bundle, trash); err != nil {
+		return errors.Join(err, os.Remove(record))
+	}
+	if err := renameStatePath(stage, bundle); err != nil {
+		if restoreErr := renameStatePath(trash, bundle); restoreErr != nil {
+			return errors.Join(err, restoreErr)
+		}
+		return errors.Join(err, os.Remove(record))
+	}
+	tx.commit()
+	return os.Remove(record)
+}
+
+// Only the gap between the two renames needs repair. Before the move or
+// after publication, the canonical directory already holds a complete bundle.
+func recoverBundle(cfg config) error {
+	record := bundleMovePath(cfg)
+	info, err := os.Lstat(record)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !info.Mode().IsRegular() {
+		return errors.New("unsafe bundle move record")
+	}
+	var move bundleMove
+	if err := readJSONFile(record, &move); err != nil {
+		return err
+	}
+	if err := validateExistingPath(cfg.Root, move.Bundle); err != nil {
+		return err
+	}
+	if err := validateExistingPath(cfg.Root, move.Trash); err != nil {
+		return err
+	}
+	if filepath.Dir(move.Trash) != rootPath(cfg, "_registry", "trash") || inside(registryPath(cfg), move.Bundle) {
+		return errors.New("invalid bundle move paths")
+	}
+	if _, err := os.Lstat(move.Bundle); errors.Is(err, os.ErrNotExist) {
+		m, err := readManifest(move.Trash)
+		name := filepath.Base(move.Trash)
+		if err != nil || (name != "archive-"+m.ID && !strings.HasPrefix(name, "restore-"+m.ID+"-")) {
+			return errors.New("invalid bundle in trash")
+		}
+		tree, err := treeFingerprint(move.Trash)
+		if err != nil || tree != move.Tree {
+			return errors.New("bundle changed in trash")
+		}
+		if err := renameStatePath(move.Trash, move.Bundle); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	} else if _, err := readManifest(move.Bundle); err != nil {
+		return err
+	}
+	return os.Remove(record)
+}
 
 // Journal only the paths owned by this mutation. Existing payload directories
 // are moved back by the caller; new scaffolding is removed deepest first.

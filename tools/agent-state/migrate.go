@@ -91,6 +91,9 @@ func buildMigrationPlanLocked(cfg config, idx registryIndex) (gcPlan, error) {
 		}
 		ledgers, ledgerErr := migrationLedgers(cfg, filepath.Dir(dir))
 		for _, child := range children {
+			if child.IsDir() && bundleStage(child.Name()) {
+				continue
+			}
 			if !child.IsDir() && child.Type()&fs.ModeSymlink == 0 {
 				continue
 			}

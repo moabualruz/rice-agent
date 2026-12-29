@@ -31,6 +31,23 @@ run --list list rep
 check 'a known finding is counted and a new one is named' '1' "$code"
 check 'the output is the new finding then the known count' "$(printf 'MEDIUM HIGH G301 internal/b.go:20\nknown: 1')" "$out"
 
+mkdir bin
+REAL_JQ="$(command -v jq)"
+export REAL_JQ
+cat > bin/jq <<'STUB'
+#!/usr/bin/env bash
+"$REAL_JQ" "$@" || exit $?
+for arg do
+  case "$arg" in scan|review) : > "$arg" ;; esac
+done
+STUB
+chmod +x bin/jq
+cp rep scan
+cp list review
+PATH="$tmp/bin:$PATH" run --list review scan
+check 'classify the validated inputs once' '1' "$code"
+check 'keep the original finding and count' "$(printf 'MEDIUM HIGH G301 internal/b.go:20\nknown: 1')" "$out"
+
 # Moved code stays known: the same finding on another line.
 report "$(issue G304 MEDIUM HIGH "$tmp/internal/a.go" 30 '30: f, err := os.Open(path)')" > moved
 run --list list moved
@@ -189,6 +206,8 @@ unusable 'a non-empty Golang errors' '{"Golang errors":{"a":"b"},"Issues":[],"St
 unusable 'a report without Stats' '{"Golang errors":{},"Issues":[]}'
 unusable 'a report with Stats.files 0' '{"Golang errors":{},"Stats":{"files":0},"Issues":[]}'
 unusable 'an empty report file' ''
+unusable 'two reports in one file' "$(cat empty empty)"
+refuse 'two lists in one file' "$(cat list list)"
 : > emptyfile
 run --list list emptyfile
 check 'an empty report file: code 3' '3' "$code"

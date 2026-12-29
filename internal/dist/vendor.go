@@ -32,7 +32,7 @@ Never stages or commits; prints the changed files relative to the repo.
 
 --check verifies integrity (every file matches SHA256SUMS and vendor.json) and drift (every file
 matches the tool's current content and executable bit in the root; content drift prints "outdated"
-with both hashes).
+with both hashes). After an interrupted copy, rerun the reported vendor command before checking.
 
 Options:
   --into <repo>     repository to copy into
@@ -48,11 +48,12 @@ Example: rice-agent vendor check-no-dashes --into . --as scripts/check-no-dashes
 
 // Vendor manifest constants.
 const (
-	VendorSchema = "vendor/v1"
-	VendorSource = "moabualruz/rice-agent"
-	VendorDir    = ".agent-dry"
-	VendorJSON   = "vendor.json"
-	VendorSums   = "SHA256SUMS"
+	VendorSchema  = "vendor/v1"
+	VendorSource  = "moabualruz/rice-agent"
+	VendorDir     = ".agent-dry"
+	VendorJSON    = "vendor.json"
+	VendorSums    = "SHA256SUMS"
+	vendorPending = "vendor.pending"
 )
 
 // VendorManifest is <repo>/.agent-dry/vendor.json.
@@ -199,6 +200,30 @@ func vendorRef(root, pathEnv string) string {
 	return "bundle-" + v
 }
 
+// Only the same copy can finish a pending installation.
+func checkPendingVendor(repo, tool, rel string) error {
+	p := filepath.Join(repo, VendorDir, vendorPending)
+	if err := noSymlinkBetween(repo, p); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var pending VendorFile
+	if json.Unmarshal(data, &pending) != nil || !toolName.MatchString(pending.Tool) {
+		return fmt.Errorf("invalid %s; restore the pending record and rerun the interrupted vendor command", p)
+	}
+	if pending.Tool != tool || pending.Path != rel {
+		quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" }
+		return fmt.Errorf("unfinished copy; rerun rice-agent vendor %s --into %s --as %s", pending.Tool, quote(repo), quote(pending.Path))
+	}
+	return nil
+}
+
 func vendorCopy(env *cli.Env, name, repo, as string, dryRun bool) int {
 	if !toolName.MatchString(name) {
 		return cli.Usagef(env, "vendor: invalid tool name %q", name)
@@ -253,6 +278,9 @@ func vendorCopy(env *cli.Env, name, repo, as string, dryRun bool) int {
 		return cli.Envf(env, "vendor: %v", err)
 	}
 	defer unlock()
+	if err := checkPendingVendor(repo, name, rel); err != nil {
+		return cli.Envf(env, "vendor: %v", err)
+	}
 	jsonPath := filepath.Join(repo, VendorDir, VendorJSON)
 	sumsPath := filepath.Join(repo, VendorDir, VendorSums)
 	for _, p := range []string{jsonPath, sumsPath} {
@@ -302,9 +330,23 @@ func vendorCopy(env *cli.Env, name, repo, as string, dryRun bool) int {
 		}
 		return cli.ExitOK
 	}
+	pending := filepath.Join(repo, VendorDir, vendorPending)
+	record, err := marshalJSON(VendorFile{Tool: name, Path: rel, SHA256: sum})
+	if err != nil {
+		return cli.Envf(env, "vendor: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Dir(pending), 0o755); err != nil {
+		return cli.Envf(env, "vendor: %v", err)
+	}
+	if err := writeFileAtomic(pending, record, 0o600); err != nil {
+		return cli.Envf(env, "vendor: %v", err)
+	}
 	if err := writeVendorFiles(repo, []vendorOutput{
 		{dst, data, mode}, {jsonPath, jsonBytes, 0o644}, {sumsPath, sums, 0o644},
 	}); err != nil {
+		return cli.Envf(env, "vendor: %v", err)
+	}
+	if err := removeFileSync(pending); err != nil {
 		return cli.Envf(env, "vendor: %v", err)
 	}
 	for _, c := range changed {
@@ -369,6 +411,14 @@ var sumLine = regexp.MustCompile(`^([0-9a-f]{64}) [ *](.+)$`)
 // CheckVendored compares the copies recorded in repo/.agent-dry with their checksums and with the
 // current tool content and executable bit under root. An error means nothing could be checked.
 func CheckVendored(root, repo string) (*VendorReport, error) {
+	unlock, err := fslock.Lock([]string{repo}, 3*time.Second)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if err := checkPendingVendor(repo, "", ""); err != nil {
+		return nil, err
+	}
 	m, err := readVendorManifest(repo)
 	if err != nil {
 		return nil, err
