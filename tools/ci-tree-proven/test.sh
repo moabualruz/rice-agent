@@ -23,9 +23,7 @@ cat >"$tmp/bin/gh" <<'GH'
 url="${*: -1}"
 case "$url" in
   repos/owner/repo/git/commits/1*) f=commit ;;
-  repos/owner/repo/git/commits/3*) f=head ;;
   repos/owner/repo/commits/1*/pulls\?*) f=pulls ;;
-  repos/owner/repo/compare/2*...3*) f=compare ;;
   repos/owner/repo/actions/workflows/ci.yml/runs\?head_sha=3*\&event=pull_request\&*) f=runs ;;
   repos/owner/repo/actions/runs/77/attempts/1/jobs\?*) f=jobs ;;
   *) echo "unexpected request $url" >&2; exit 9 ;;
@@ -37,9 +35,7 @@ ln -s "$(command -v jq)" "$tmp/nogh/jq"
 g="$tmp/good"
 echo "{\"after\":\"$S\",\"before\":\"$B\",\"forced\":false}" >"$g/event"
 echo "{\"tree\":{\"sha\":\"$T\"},\"parents\":[{\"sha\":\"$B\"}]}" >"$g/commit"
-echo "{\"tree\":{\"sha\":\"$T\"}}" >"$g/head"
 echo "[{\"merge_commit_sha\":\"$S\",\"merged_at\":\"2026-12-22T00:00:00Z\",\"base\":{\"ref\":\"main\",\"repo\":{\"full_name\":\"$R\"}},\"head\":{\"sha\":\"$H\",\"repo\":{\"full_name\":\"$R\"}}}]" >"$g/pulls"
-echo "{\"behind_by\":0,\"merge_base_commit\":{\"sha\":\"$B\"}}" >"$g/compare"
 echo "{\"total_count\":1,\"workflow_runs\":[{\"id\":77,\"run_number\":5,\"run_attempt\":1,\"status\":\"completed\",\"conclusion\":\"success\",\"event\":\"pull_request\",\"path\":\".github/workflows/ci.yml\",\"head_sha\":\"$H\",\"head_repository\":{\"full_name\":\"$R\"}}]}" >"$g/runs"
 echo "{\"total_count\":2,\"jobs\":[{\"name\":\"test (a/b)\",\"status\":\"completed\",\"conclusion\":\"success\",\"steps\":[]},{\"name\":\"ci\",\"status\":\"completed\",\"conclusion\":\"success\",\"steps\":[{\"name\":\"verdict\",\"conclusion\":\"success\"},{\"name\":\"Everything was tested in tree $T\",\"conclusion\":\"success\"}]}]}" >"$g/jobs"
 
@@ -93,9 +89,7 @@ change pulls '.[0].merged_at = null' "one merged pull request" "a pull request t
 change pulls '.[0].base.ref = "release"' "one merged pull request" "a pull request into another branch"
 change pulls '.[0].head.repo.full_name = "fork/repo"' "one merged pull request" "a pull request of a fork"
 change pulls '.[0].head.repo = null' "one merged pull request" "a deleted fork"
-change head ".tree.sha = \"$O\"" "another tree" "another tree"
-change compare '.behind_by = 1' "did not contain main" "a head behind main"
-change compare ".merge_base_commit.sha = \"$O\"" "did not contain main" "another merge base"
+change commit ".tree.sha = \"$O\"" "another tree" "a head behind main, and main moved after the run of the pull request"
 change runs '{total_count: 0, workflow_runs: []}' "not green" "no run"
 change runs '.total_count = 101' "not green" "an incomplete list of runs"
 for state in failure cancelled skipped neutral timed_out; do
@@ -133,7 +127,7 @@ change jobs ".jobs[0].conclusion = \"skipped\"" "left out" "another skipped job"
 args=()
 native native completed skipped; answer false "the job was skipped without the option" "left out"
 
-for f in commit head pulls compare runs jobs; do
+for f in commit pulls runs jobs; do
   reset; rm "$tmp/api/$f"; answer false "an API error for $f" "run everything"
   reset; echo '<html>' >"$tmp/api/$f"; answer false "no JSON for $f" "run everything"
   reset; echo '{}' >"$tmp/api/$f"; answer false "an empty object for $f" "run everything"
