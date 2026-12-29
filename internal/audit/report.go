@@ -159,6 +159,7 @@ type hygiene struct {
 	TrialOlder30d       []string `json:"trial_older_than_30d"`
 	Unused              []string `json:"unused_in_window"`
 	Unused60d           []string `json:"unused_60d"`
+	NotRead60d          int      `json:"not_read_60d"` // transcripts the 60-day list knows nothing about
 	FailingTests        []string `json:"failing_tests"`
 	PromotionCandidates []string `json:"promotion_candidates"`
 	Promoted            []string `json:"promoted"`
@@ -166,6 +167,7 @@ type hygiene struct {
 
 type hygieneEvidence struct {
 	usage               *collector
+	usageNotRead        int
 	failedTests         []string
 	promotionCandidates []string
 	promoted            []string
@@ -234,7 +236,7 @@ func build(c *collector, tools []*manifest.Tool, info transcriptInfo, now time.T
 		h := &hygiene{
 			TrialOlder30d: []string{}, Unused: []string{}, Unused60d: []string{},
 			FailingTests: evidence.failedTests, PromotionCandidates: evidence.promotionCandidates,
-			Promoted: evidence.promoted,
+			Promoted: evidence.promoted, NotRead60d: evidence.usageNotRead,
 		}
 		if h.FailingTests == nil {
 			h.FailingTests = []string{}
@@ -339,6 +341,14 @@ func names(list []string) string {
 	return strings.Join(list, ", ")
 }
 
+// unused names the tools without a use, and says when transcripts are missing from that claim.
+func unused(list []string, notRead int) string {
+	if notRead > 0 && len(list) > 0 {
+		return fmt.Sprintf("not certain, %d transcripts not read: %s", notRead, names(list))
+	}
+	return names(list)
+}
+
 // writeText prints the compact table: counts, tool names, host names and miss tokens only.
 func writeText(w io.Writer, r report) error {
 	t := r.Transcripts
@@ -419,8 +429,8 @@ func writeText(w io.Writer, r report) error {
 
 	if r.Hygiene != nil {
 		row("7 trial older than 30 days", names(r.Hygiene.TrialOlder30d), "", "")
-		row("  unused in window", names(r.Hygiene.Unused), "", "")
-		row("  unused in 60 days", names(r.Hygiene.Unused60d), "", "")
+		row("  unused in window", unused(r.Hygiene.Unused, t.NotRead+t.Unreadable), "", "")
+		row("  unused in 60 days", unused(r.Hygiene.Unused60d, r.Hygiene.NotRead60d), "", "")
 		row("  failing tool tests", names(r.Hygiene.FailingTests), "", "")
 		row("  promotion candidates", names(r.Hygiene.PromotionCandidates), "", "")
 		row("  promoted", names(r.Hygiene.Promoted), "", "")

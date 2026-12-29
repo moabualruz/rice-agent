@@ -41,7 +41,8 @@ Options:
                      60-day inactivity and promotion usage are measured independently
   --transcripts DIR  Claude transcript root (default ~/.claude/projects); also reads
                      ~/.codex/sessions/YYYY/MM/DD/*.jsonl and Hermes JSONL from its export CLI
-  --max-files N      read at most N files, main sessions first, newest first (default 1000; 0 = no bound)
+  --max-files N      read at most N files, main sessions first, newest first (default 1000; 0 = no bound);
+                     the unused lists say how many were not read
   --json             print the report as JSON (schema audit/v1)
 
 Exit codes: 0 report printed, 1 no transcript in the window, 2 usage error,
@@ -176,7 +177,7 @@ func run(env *cli.Env) int {
 	if usageNotRead > 0 {
 		warn("60-day usage incomplete: %d transcripts not read (--max-files)", usageNotRead)
 	}
-	usage, _ := collectTranscripts(usageFiles, usageCutoff, tools, cfg.Hosts, localHost, tc, warn)
+	usage, usageInfo := collectTranscripts(usageFiles, usageCutoff, tools, cfg.Hosts, localHost, tc, warn)
 	if tc != nil {
 		active := make(map[string]bool, len(files)+len(usageFiles))
 		for _, f := range files {
@@ -187,7 +188,7 @@ func run(env *cli.Env) int {
 		}
 		tc.prune(active)
 	}
-	_, hermesUsageNotRead := collectHermes(usage, usageCutoff, remainingFiles(*maxFiles, len(usageFiles)), warn)
+	hermesUsageInfo, hermesUsageNotRead := collectHermes(usage, usageCutoff, remainingFiles(*maxFiles, len(usageFiles)), warn)
 	if hermesUsageNotRead > 0 {
 		warn("60-day usage incomplete: %d Hermes sessions not read (--max-files)", hermesUsageNotRead)
 	}
@@ -227,6 +228,7 @@ func run(env *cli.Env) int {
 	}
 	evidence := hygieneEvidence{
 		usage: usage, failedTests: failedTests,
+		usageNotRead:        usageNotRead + usageInfo.Unreadable + hermesUsageNotRead + hermesUsageInfo.Unreadable,
 		promotionCandidates: promotionCandidates, promoted: promoted,
 	}
 	r := build(c, tools, info, end, evidence)
@@ -330,6 +332,7 @@ func collectHermes(c *collector, cutoff time.Time, maxFiles int, warn func(strin
 	waitErr := cmd.Wait()
 	if err != nil || waitErr != nil {
 		warn("Hermes export failed or returned unreadable data")
+		info.Unreadable++ // at least one source is missing
 	}
 	return info, notRead
 }
