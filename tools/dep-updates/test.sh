@@ -78,7 +78,7 @@ printf 'module example.com/m\n\ngo 1.27.5\n\nrequire (\n\texample.com/a v1.0.0\n
 printf 'example.com/a v1.0.0 h1:%s=\n' "$(printf 'B%.0s' $(seq 1 43))" > go.sum
 echo code > main.go
 mkdir client lib
-echo '{"name":"client","dependencies":{"shared":"1.0.0"}}' > client/package.json
+echo '{"name":"client","dependencies":{"shared":"1.0.0","own":"1.0.0","@set/a":"1.0.0"}}' > client/package.json
 echo '{"name":"lib","scripts":{"identity":"node identity.js"},"dependencies":{"shared":"1.0.0"},"devDependencies":{"lint":"2.0.0","@biomejs/biome":"2.5.1"}}' > lib/package.json
 mkdir -p vendor/x; echo '{"name":"x","dependencies":{"a":"1.0.0"}}' > vendor/x/package.json
 git add -A; git commit -qm base
@@ -131,6 +131,8 @@ unset NPM_CONFIG_REGISTRY
 cat > "$tmp/identity.json" <<'J'
 {"repositories":{"local":{"packageFiles":{"npm":[
   {"packageFile":"client/package.json","deps":[
+    {"depType":"dependencies","depName":"own","currentValue":"1.0.0","updates":[{"updateType":"patch","newValue":"1.0.1","newVersion":"1.0.1"}]},
+    {"depType":"dependencies","depName":"@set/a","currentValue":"1.0.0","updates":[{"updateType":"patch","newValue":"1.0.1","newVersion":"1.0.1"}]},
     {"depType":"dependencies","depName":"shared","currentValue":"1.0.0","updates":[{"updateType":"patch","newValue":"1.0.1","newVersion":"1.0.1"}]}]},
   {"packageFile":"lib/package.json","deps":[
     {"depType":"dependencies","depName":"shared","currentValue":"1.0.0","updates":[{"updateType":"patch","newValue":"1.0.1","newVersion":"1.0.1"}]},
@@ -138,14 +140,19 @@ cat > "$tmp/identity.json" <<'J'
     {"depType":"devDependencies","depName":"@biomejs/biome","currentValue":"2.5.1","updates":[{"updateType":"minor","newValue":"2.6.0","newVersion":"2.6.0"}]}]}
 ]}}}}
 J
+jq '.depUpdates.alone = {"own": "its output is recorded", "@set/*": "the set is recorded"}' package.json > "$tmp/alone.json"
+cp "$tmp/alone.json" package.json; git commit -qam alone
 "$tool" resolve --report "$tmp/identity.json" --out "$tmp/identity"
 check 'identity keeps its dependency' 1.0.0 "$(jq -r .dependencies.shared lib/package.json)"
 check 'same name stays elsewhere' 1.0.0 "$(jq -r .dependencies.shared client/package.json)"
 check 'identity allows a devDependency' 2.0.1 "$(jq -r .devDependencies.lint lib/package.json)"
+check 'a name on the list of the repository stays' '1.0.0 1.0.0' "$(jq -r '.dependencies | "\(.own) \(.["@set/a"])"' client/package.json)"
+holds 'with its reason' '- own 1.0.0 -> 1.0.1: its output is recorded, change it on its own' "$(cat "$tmp/identity/summary.md")"
+holds 'and so does a whole scope' '- @set/a 1.0.0 -> 1.0.1: the set is recorded, change it on its own' "$(cat "$tmp/identity/summary.md")"
 check 'a minor version of the formatter waits' 2.5.1 "$(jq -r '.devDependencies["@biomejs/biome"]' lib/package.json)"
 holds 'and is listed for a decision' '- @biomejs/biome 2.5.1 -> 2.6.0' "$(sed -n '/^### Major/,/^### Left/p' "$tmp/identity/summary.md")"
-holds 'identity explains the omission' $'### Left out\n\n- shared 1.0.0 -> 1.0.1: part of the identity of lib/package.json, change it on its own' "$(cat "$tmp/identity/summary.md")"
-git reset -q --hard
+holds 'identity explains the omission' '- shared 1.0.0 -> 1.0.1: part of the identity of lib/package.json, change it on its own' "$(cat "$tmp/identity/summary.md")"
+git reset -q --hard HEAD^
 
 judge() { local got=0 text; text="$("$tool" check "$1" 2>&1)" || got=$?; echo "$got $text"; }
 check 'check accepts it' '0 dep-updates: accepted, 5 files' "$(judge "$patch")"
