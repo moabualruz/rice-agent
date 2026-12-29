@@ -462,3 +462,26 @@ func TestDoctorRequiredCommands(t *testing.T) {
 		t.Fatalf("requires: %d\n%s", code, out)
 	}
 }
+
+func TestInstallRefusesNonExecutableMain(t *testing.T) {
+	f := newInstallFixture(t)
+	if code, _, msg := run(t, f.vars, "install"); code != 0 {
+		t.Fatal(msg)
+	}
+	receipt := filepath.Join(f.state, ReceiptFile)
+	before := readFile(t, receipt)
+	next := fixtureRoot(t)
+	writeFile(t, filepath.Join(next, "bin", "rice-agent"), "#!/bin/sh\n", 0o644)
+	f.vars["AGENT_DRY_ROOT"] = next
+	if code, _, msg := run(t, f.vars, "install"); code != 3 || !strings.Contains(msg, "not an executable file") {
+		t.Errorf("non-executable main: got %d, want 3: %s", code, msg)
+	}
+	for _, name := range []string{"rice-agent", "agent-dry"} {
+		if target, err := os.Readlink(filepath.Join(f.prefix, name)); err != nil || target != filepath.Join(f.root, "bin", "rice-agent") {
+			t.Errorf("%s link changed: %s %v", name, target, err)
+		}
+	}
+	if readFile(t, receipt) != before {
+		t.Error("receipt changed")
+	}
+}

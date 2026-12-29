@@ -89,12 +89,15 @@ no() {
   echo proven=false
   exit 0
 }
+read_one() {
+  jq -ser "${jq_args[@]}" "select(length == 1) | .[0] | $1" 2>/dev/null
+}
 # read_api PATH FILTER: the answer of the API through jq; fails on an API error, on no JSON and on a false filter.
 read_api() {
   local body
   body="$(gh api -H 'Accept: application/vnd.github+json' "repos/$GITHUB_REPOSITORY/$1" 2>/dev/null)" || return 1
   [ -n "$body" ] || return 1
-  jq -er "${jq_args[@]}" "$2" <<<"$body" 2>/dev/null
+  read_one "$2" <<<"$body"
 }
 sha_re='^[0-9a-f]{40}$'
 
@@ -107,11 +110,12 @@ done
 [ "$GITHUB_RUN_ATTEMPT" = 1 ] || no "this is a rerun"
 [[ "$GITHUB_SHA" =~ $sha_re ]] || no "the commit is not a full SHA"
 
+optional="$(jq -cn '$ARGS.positional' --args -- ${may_skip[@]+"${may_skip[@]}"})" || no "cannot read optional job names"
 jq_args=(--arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch"
   --arg path ".github/workflows/$workflow" --arg job "${proof%%/*}" --arg step "${proof#*/}"
-  --argjson may_skip "$(jq -cn '$ARGS.positional' --args ${may_skip[@]+"${may_skip[@]}"})")
+  --argjson may_skip "$optional")
 
-before="$(jq -er "${jq_args[@]}" 'select(.after == $sha and .forced == false) | .before' "$GITHUB_EVENT_PATH" 2>/dev/null)" ||
+before="$(read_one 'select(.after == $sha and .forced == false) | .before' 2>/dev/null <"$GITHUB_EVENT_PATH")" ||
   no "the push event cannot be read or was forced"
 [[ "$before" =~ $sha_re ]] || no "the push names no commit before it"
 tree="$(read_api "git/commits/$GITHUB_SHA" "select(.parents[0].sha == \"$before\") | .tree.sha")" ||

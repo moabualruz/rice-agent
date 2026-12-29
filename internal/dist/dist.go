@@ -98,15 +98,23 @@ func sha256File(path string) (string, error) {
 // writeFileAtomic writes data to a temporary file in the same directory, applies mode and renames
 // it over path, so readers see the old or the new content and never a partial file.
 func writeFileAtomic(path string, data []byte, mode fs.FileMode) error {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".agent-dry-*")
+	name, err := stageFile(path, data, mode)
 	if err != nil {
 		return err
 	}
+	return publishFile(name, path)
+}
+
+func stageFile(path string, data []byte, mode fs.FileMode) (string, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".agent-dry-*")
+	if err != nil {
+		return "", err
+	}
 	name := tmp.Name()
-	fail := func(err error) error {
+	fail := func(err error) (string, error) {
 		tmp.Close()
 		os.Remove(name)
-		return err
+		return "", err
 	}
 	if _, err := tmp.Write(data); err != nil {
 		return fail(err)
@@ -119,8 +127,12 @@ func writeFileAtomic(path string, data []byte, mode fs.FileMode) error {
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(name)
-		return err
+		return "", err
 	}
+	return name, nil
+}
+
+func publishFile(name, path string) error {
 	if err := os.Rename(name, path); err != nil {
 		os.Remove(name)
 		return err

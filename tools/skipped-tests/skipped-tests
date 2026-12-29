@@ -58,7 +58,8 @@ for events in "$@"; do
   # leaves a package without its last event.
   [ -s "$events" ] || unusable "no events in $events"
   state="$(jq -rn 'reduce (inputs | select(type == "object" and .Package != null)) as $e ({};
-      .[$e.Package] = (.[$e.Package] or ($e.Test == null and ($e.Action == "pass" or $e.Action == "fail" or $e.Action == "skip"))))
+      .[$e.Package] = (if $e.Action == "start" then false
+        else .[$e.Package] or ($e.Test == null and ($e.Action == "pass" or $e.Action == "fail" or $e.Action == "skip")) end))
     | if . == {} then "holds no event of a test run"
       else [to_entries[] | select(.value | not) | .key] | if . == [] then "complete" else "ends before the result of " + join(", ") end end' \
     "$events" 2> /dev/null)" || unusable "$events cannot be read as the output of go test -json"
@@ -70,23 +71,26 @@ if [ -z "$module" ]; then
   [ -n "$module" ] || unusable 'go.mod names no module'
 fi
 result="$(jq -cn --rawfile list "$list" --arg own "$module" --arg group "$group" '
-  def short: if . == $own then "." else ltrimstr($own + "/") end;
-  ($list | split("\n") | map(select(test("^(#|[[:space:]]*$)") | not)) | unique) as $known
+  def full: if startswith(". ") then $own + .[1:] else $own + "/" + . end;
+  def short: if startswith($own + " ") then "." + ltrimstr($own) else ltrimstr($own + "/") end;
+  ($list | split("\n") | map(select(test("^(#|[[:space:]]*$)") | not) | full) | unique) as $known
   | (reduce ($list | split("\n"))[] as $line ({names: []};
       if $line | startswith("#") then .inside = (($line | startswith("# " + $group)) or (.inside and (.blank | not))) | .blank = false
       elif $line | test("[^[:space:]]") then .blank = false | if .inside then .names += [$line] else . end
       else .blank = true end)
-    | if $group == "" then [] else .names end) as $wanted
+    | if $group == "" then [] else .names | map(full) end) as $wanted
   | reduce (inputs | select(type == "object" and .Package != null)) as $e ({why: {}, skipped: {}, ran: {}, passed: {}, failed: {}};
-      if $e.Test == null then . else (($e.Package | short) + " " + $e.Test) as $name
+      if $e.Test == null then . else ($e.Package + " " + $e.Test) as $name
         | if $e.Action == "skip" then .skipped[$name] = true
           elif $e.Action == "pass" or $e.Action == "fail" then .ran[$name] = true | del(.why[$name]) | if $e.Action == "pass" then .passed[$name] = true else .failed[$name] = true end
           elif $e.Action == "output" and ($e.Output // "" | test("^ +[^ ]+_test\\.go:[0-9]+: ")) then
             .why[$name] = ($e.Output | gsub("^ +|\\s+$"; ""))
           else . end end)
   | . as $all | (.skipped | keys) as $skipped
-  | {new: ($skipped - $known), wanted: ($wanted | length), missing: ($wanted - ((.passed | keys) - (.failed | keys))), ran: [$known[] | select($all.ran[.] and ($all.skipped[.] | not))],
-     skipped: [$skipped[] | {name: ., why: ($all.why[.] // "no reason given")}]}' "$@" 2> /dev/null)" ||
+  | {new: ($skipped - $known | map(short)), wanted: ($wanted | length),
+     missing: ($wanted - ((.passed | keys) - (.failed | keys)) | map(short)),
+     ran: [$known[] | select($all.ran[.] and ($all.skipped[.] | not)) | short],
+     skipped: [$skipped[] | {name: short, why: ($all.why[.] // "no reason given")}]}' "$@" 2> /dev/null)" ||
   unusable 'the events cannot be read as the output of go test -json'
 if [ -n "$group" ]; then
   wanted="$(jq -r .wanted <<< "$result")" || unusable 'jq failed'

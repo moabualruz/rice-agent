@@ -169,6 +169,17 @@ type want struct {
 	requires []string
 }
 
+func validateExecutable(name, target string) error {
+	info, err := os.Stat(target)
+	if err != nil {
+		return fmt.Errorf("tool %s: entry: %w", name, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
+		return fmt.Errorf("tool %s: entry %s is not an executable file", name, target)
+	}
+	return nil
+}
+
 // desiredLinks lists Rice Agent, its one-release alias, and every installable tool under root.
 func desiredLinks(root string, binaries map[string]string, dryRun bool) ([]want, error) {
 	bin := filepath.Join(root, "bin", "rice-agent")
@@ -182,6 +193,9 @@ func desiredLinks(root string, binaries map[string]string, dryRun bool) ([]want,
 			return nil, fmt.Errorf("resolve the running executable: %w", err)
 		}
 		bin = realOrSelf(exe)
+	}
+	if err := validateExecutable("rice-agent", bin); err != nil {
+		return nil, err
 	}
 	out := []want{{name: "rice-agent", target: bin}, {name: "agent-dry", target: bin}}
 	tools, err := manifest.LoadAll(filepath.Join(root, "tools"))
@@ -203,12 +217,8 @@ func desiredLinks(root string, binaries map[string]string, dryRun bool) ([]want,
 		}
 		// Go entries are validated in staging, not at their future stable paths.
 		if binaries[t.Name] == "" {
-			info, err := os.Stat(target)
-			if err != nil {
-				return nil, fmt.Errorf("tool %s: entry: %w", t.Name, err)
-			}
-			if !info.Mode().IsRegular() || info.Mode()&0o111 == 0 {
-				return nil, fmt.Errorf("tool %s: entry %s is not an executable file", t.Name, target)
+			if err := validateExecutable(t.Name, target); err != nil {
+				return nil, err
 			}
 		}
 		out = append(out, want{name: t.Name, target: target, requires: t.Requires})

@@ -113,6 +113,17 @@ run try
 if [ "$rc" -eq 2 ]; then ok "try without -m is a usage error"; else fails "try without -m"; fi
 
 # --- main repository: lower is better, lines of notes.txt ---------------------------------------
+for dest in config .gitignore scratch; do
+  new_repo "existing-$dest"
+  mkdir .ratchet
+  echo local >".ratchet/$dest"
+  if [ "$dest" != scratch ]; then echo ".ratchet/$dest" >>.git/info/exclude; fi
+  run init --metric "echo 1" --direction lower --guard true --editable notes.txt
+  if [ "$rc" -eq 3 ] && no_ratchet_branch && [ "$(cat ".ratchet/$dest")" = local ]; then
+    ok "init preserves untracked .ratchet/$dest"
+  else fails "init overwrote or accepted .ratchet/$dest"; fi
+done
+
 new_repo r1
 start=$(git rev-parse HEAD)
 
@@ -160,6 +171,24 @@ if [ "$rc" -eq 3 ] && has "$err" "already carries a ratchet"; then
   ok "init refuses on a branch that already carries a ratchet"
 else fails "nested init"; fi
 
+mkdir .ratchet/lock
+run try -m "contended"
+if [ "$rc" -eq 3 ] && [ -d .ratchet/lock ]; then
+  ok "try leaves a lock awaiting its pid alone"
+else fails "try stole a lock awaiting its pid"; fi
+mkdir -p .ratchet/lock
+mkdir ".ratchet/lock/owner.$$"
+run try -m "live owner"
+if [ "$rc" -eq 3 ] && [ -d ".ratchet/lock/owner.$$" ]; then
+  ok "try leaves a live owner alone"
+else fails "try stole a live lock"; fi
+mv ".ratchet/lock/owner.$$" .ratchet/lock/owner.99999999
+run try -m "dead owner"
+if [ "$rc" -eq 2 ] && [ ! -e .ratchet/lock ]; then
+  ok "try reclaims a killed owner's lock and releases it on exit"
+else fails "try left a stale lock"; fi
+mkdir -p .ratchet/lock
+echo 99999999 >.ratchet/lock/pid
 run try -m "nothing changed"
 if [ "$rc" -eq 2 ]; then ok "try without a candidate change is a usage error"; else fails "try without a change"; fi
 

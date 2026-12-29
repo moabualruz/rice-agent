@@ -130,6 +130,8 @@ all outside-git "$(cd "$tmp" && "$tool" HEAD | short)" 'not a Git checkout'
 bad() { start; printf '\n' >> alone/a.go; commit; printf '%s' "$1" > "$tmp/bad.json"; "$tool" --map "$tmp/bad.json" "$base" | short; }
 all map-missing "$(start; printf '\n' >> alone/a.go; commit; "$tool" --map absent.json "$base" | short)" 'map cannot be read'
 all map-not-json "$(bad '{')" 'map cannot be read'
+printf '%s\n' '{"ignore":["docs/.*"]}' '{"always":["./reader"]}' > "$tmp/two.json"
+all map-two-documents "$(start; printf '\n' >> docs/a.md; commit; "$tool" --map "$tmp/two.json" "$base" | short)" 'map cannot be read'
 all map-unknown-key "$(bad '{"ignored":[]}')" 'unknown key'
 all map-wrong-type "$(bad '{"ignore":"docs"}')" 'wrong type'
 all map-builds-is-an-object "$(bad '{"builds":{"goos":"linux"}}')" 'wrong type'

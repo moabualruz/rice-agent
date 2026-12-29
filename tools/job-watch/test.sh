@@ -95,6 +95,52 @@ else
   bad "start --dry-run" "rc=$rc out=$out"
 fi
 
+# Hold the first runner just before it publishes its PGID and PID.
+mkdir "$tmp/bin"
+export REAL_MV
+REAL_MV=$(command -v mv)
+cat >"$tmp/bin/mv" <<'EOF'
+#!/usr/bin/env bash
+if [ "${3:-}" = "$AGENT_DRY_STATE/jobs/race/pgid" ]; then
+  touch "$AGENT_DRY_STATE/paused"
+  for i in {1..160}; do
+    [ ! -f "$AGENT_DRY_STATE/resume" ] || break
+    sleep 0.05
+  done
+fi
+exec "$REAL_MV" "$@"
+EOF
+chmod +x "$tmp/bin/mv"
+PATH="$tmp/bin:$PATH" "$TOOL" start --name race -- true >"$tmp/first" &
+first=$!
+for i in {1..100}; do
+  [ ! -f "$AGENT_DRY_STATE/paused" ] || break
+  sleep 0.05
+done
+[ -f "$AGENT_DRY_STATE/paused" ]
+run status race
+if [ "$rc" -eq 0 ] && [ "$(field state)" = running ]; then
+  ok "an initializing job is occupied"
+else
+  bad "initializing status" "rc=$rc out=$out"
+fi
+run stop race
+expect_rc "stop refuses to signal an initializing job" 1
+run start --name race -- touch "$tmp/duplicate"
+touch "$AGENT_DRY_STATE/resume"
+wait "$first"
+if [ "$rc" -eq 1 ] && [ ! -e "$tmp/duplicate" ]; then
+  ok "start reserves the name until PID publication"
+else
+  bad "concurrent start" "rc=$rc out=$out err=$err"
+fi
+mkdir -p "$AGENT_DRY_STATE/jobs/.abandoned.start/99999999"
+run start --name abandoned -- true
+expect_rc "start recovers a killed starter's reservation" 0
+mkdir -p "$AGENT_DRY_STATE/jobs/.unknown.start/invalid"
+run start --name unknown -- true
+expect_rc "start refuses an unidentifiable owner" 1
+
 # start returns at once, detached, in its own process group
 my_pgid=$(ps -o pgid= -p $$ | tr -d '[:space:]')
 t0=$(date +%s)

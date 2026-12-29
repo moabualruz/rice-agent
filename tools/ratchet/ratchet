@@ -24,7 +24,7 @@ CHILD_PGID=""
 WATCH_PGID=""
 IN_WAIT=0
 PENDING_SIGNAL=0
-LOCKED=0
+LOCK_STAGE=""
 TMPF=""
 CAND=""
 DESC=""
@@ -463,18 +463,34 @@ safe_reset() {
 }
 
 acquire_lock() {
-  local other=""
-  mkdir -p "$RDIR"
-  if ! mkdir "$LOCK" 2>/dev/null; then
-    if [ -f "$LOCK/pid" ]; then IFS= read -r other <"$LOCK/pid" || :; fi
-    if [ -n "$other" ] && kill -0 "$other" 2>/dev/null; then
+  local other="" marker="" reason
+  if [ -e "$LOCK" ]; then
+    [ ! -L "$LOCK" ] || die "unexpected symlink at $LOCK" 3
+    if [ -f "$LOCK/pid" ]; then
+      # Earlier versions created the directory before writing pid.
+      IFS= read -r other <"$LOCK/pid" || die "incomplete $LOCK/pid" 3
+      marker=$LOCK/pid
+    else
+      set -- "$LOCK"/owner.*
+      [ "$#" = 1 ] && [ -e "$1" ] || die "another ratchet is acquiring $LOCK" 3
+      marker=$1
+      other=${marker#"$LOCK/owner."}
+    fi
+    [[ "$other" =~ ^[1-9][0-9]*$ ]] || die "invalid owner of $LOCK" 3
+    if reason=$(LC_ALL=C kill -0 "$other" 2>&1) || [[ "$reason" != *"No such process"* ]]; then
       die "another ratchet (pid $other) is working in this work tree" 3
     fi
-    rm -rf "$LOCK"
-    mkdir "$LOCK" 2>/dev/null || die "cannot create $LOCK" 3
   fi
-  printf '%s\n' "$$" >"$LOCK/pid"
-  LOCKED=1
+  LOCK_STAGE=$(mktemp -d "$RDIR/.lock.XXXXXX") || die "cannot stage $LOCK" 3
+  if [ -n "$marker" ]; then
+    # Exactly one contender can rename the dead owner's marker.
+    mv "$marker" "$LOCK/owner.$$" || die "cannot reclaim $LOCK" 3
+    return
+  fi
+  # Rename onto the fixed basename. A nonempty directory cannot be replaced.
+  # Empty directories stay invisible to Git even if killed before publication.
+  mkdir -p "$LOCK_STAGE/lock/owner.$$" || die "cannot stage $LOCK" 3
+  mv "$LOCK_STAGE/lock" "$RDIR/" || die "cannot acquire $LOCK" 3
 }
 
 # collect_changes fills CHANGED (every changed path, both sides of a rename) and UNTRACKED.
@@ -486,6 +502,11 @@ collect_changes() {
   while IFS= read -r -d '' entry; do
     xy=${entry:0:2}
     p=${entry:3}
+    if [ "${1:-}" = init ] && [ "$xy" = "??" ]; then
+      case "$p" in
+        "$RESULTS" | "$RUNS"/* | "$RDIR/archive"/*) continue ;;
+      esac
+    fi
     CHANGED+=("$p")
     [ "$xy" != "??" ] || UNTRACKED+=("$p")
     case "$xy" in
@@ -566,7 +587,11 @@ commit_candidate() {
 on_exit() {
   if [ -n "$CHILD_PGID" ]; then kill -KILL -- "-$CHILD_PGID" 2>/dev/null || :; fi
   if [ -n "$WATCH_PGID" ]; then kill -KILL -- "-$WATCH_PGID" 2>/dev/null || :; fi
-  if [ "$LOCKED" = 1 ]; then rm -rf "$LOCK"; fi
+  if [ -n "$LOCK_STAGE" ]; then
+    if [ -e "$LOCK/owner.$$" ]; then mv "$LOCK" "$LOCK_STAGE/" || :; fi
+    if [ -f "$LOCK_STAGE/lock/owner.$$" ]; then rm -f "$LOCK_STAGE/lock/owner.$$"; fi
+    rmdir "$LOCK_STAGE/lock/owner.$$" "$LOCK_STAGE/lock" "$LOCK_STAGE" 2>/dev/null || :
+  fi
   if [ -n "$TMPF" ]; then rm -f "$TMPF"; fi
 }
 
@@ -634,7 +659,7 @@ rollback_init() {
     say "left branch $INIT_BRANCH in place: it no longer sits one commit on top of the start"
   fi
   rm -f "$RESULTS"
-  rm -rf "$RUNS" "$LOCK"
+  rm -rf "$RUNS"
   rmdir "$RDIR" 2>/dev/null || :
   INIT_BRANCH=""
 }
@@ -705,8 +730,13 @@ cmd_init() {
   if git cat-file -e "HEAD:$CONFIG" 2>/dev/null; then
     die "HEAD already carries a ratchet ($CONFIG); finish it and switch back to your branch first" 3
   fi
-  # The untracked log of an earlier ratchet (.ratchet/ after switching back) is not a change.
-  if [ -n "$(git status --porcelain --untracked-files=all | grep -v "^?? $RDIR/" || :)" ]; then
+  # Ignored files and dangling symlinks may be absent from git status.
+  for p in "$CONFIG" "$RDIR/.gitignore"; do
+    if [ -e "$p" ] || [ -L "$p" ]; then die "refusing to overwrite $p" 3; fi
+  done
+  make_tmp
+  collect_changes init
+  if [ "${#CHANGED[@]}" -gt 0 ]; then
     die "uncommitted changes in the work tree; commit or stash them yourself, then run init" 3
   fi
   C_BASE=$(git symbolic-ref -q --short HEAD || printf '(detached)')
@@ -747,7 +777,6 @@ cmd_init() {
     exit 0
   fi
 
-  make_tmp
   PHASE=init
   git checkout -q -b "$branch" || die "could not create branch $branch" 3
   INIT_BRANCH=$branch

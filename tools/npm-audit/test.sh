@@ -38,6 +38,7 @@ audit() { # NPM-EXIT ANSWER: the exit code and the first line, without what foll
   sed -n "1s#^npm audit ($tmp/app): #$got #p" "$tmp/out" | cut -d, -f1
 }
 check clean '0 no findings' "$(audit 0 "$(answer)")"
+check multiple-reports '1 ERROR: exit 0' "$(audit 0 "$(answer; echo '{}')")"
 check findings '0 findings' "$(audit 1 "$(answer GHSA-a GHSA-b)")"
 check each-advisory-once 'GHSA-a GHSA-b' "$(sed -n 's/^FINDING high react \([^ ]*\) .*/\1/p' "$tmp/out" | paste -sd' ' -)"
 
@@ -81,6 +82,10 @@ rm "$tmp/app/osv-scanner.toml"
 export FINDINGS_FILE="$tmp/findings"; : > "$FINDINGS_FILE"
 check findings-for-the-issue '0 findings' "$(audit 1 "$(answer GHSA-a)")"
 check one-line-each "npm high react GHSA-a t ($tmp/app)" "$(cat "$FINDINGS_FILE")"
+cp -R "$tmp/app" "$tmp/R&D"
+: > "$FINDINGS_FILE"
+SEEN="$tmp" NPM_EXIT=1 ANSWER="$(answer GHSA-a)" CONTROL="$control" CONTROL_EXIT=1 PATH="$tmp/bin:$PATH" bash "$tool" "$tmp/R&D" >/dev/null
+check literal-directory "npm high react GHSA-a t ($tmp/R&D)" "$(cat "$FINDINGS_FILE")"
 unset FINDINGS_FILE
 
 # What leaves the host.
