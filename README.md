@@ -100,6 +100,7 @@ verified. The GitHub repository rename is a coordinator step after this local mi
 | `gosec-known` | A gosec scan should show only findings that nobody has judged yet; the reviewed list keeps a reason for each |
 | `go-test-log` | CI should keep the events of `go test -json` and still print a short log that shows only failed tests |
 | `npm-audit` | CI should ask the public registry about a lockfile without sending private package names |
+| `rust-audit` | CI should report known vulnerabilities in Cargo.lock with osv-scanner |
 | `dep-updates` | a repository should get its weekly small package updates without a bot account; it also judges such a diff before a job with write rights pushes it |
 | `security-findings` | a security scan should give one list of findings instead of three reports |
 | `security-issue` | findings of a scheduled scan should stay visible in one GitHub issue without a red run; private repositories only, it refuses others |

@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Canonical home: rice-agent tools/rust-audit. Repositories vendor this file unchanged.
+#
+# Findings do not fail it. What fails it is an audit that says nothing about the packages.
+set -euo pipefail
+if [ "${1:-}" = -h ] || [ "${1:-}" = --help ]; then
+  cat <<'EOF'
+Usage: rust-audit DIR...
+
+Ask osv-scanner for the known vulnerabilities of the Cargo.lock in each DIR and print a report.
+Exceptions are the entries of DIR/osv-scanner.toml: id, ignoreUntil and reason.
+One that ended or is not needed is a finding.
+
+Environment:
+  GITHUB_STEP_SUMMARY   gets the reports too
+  FINDINGS_FILE         gets the findings, one per line
+
+Exit codes: 0 every audit finished, also with findings, 1 an audit says nothing about the packages, 2 usage error
+EOF
+  exit 0
+fi
+[ "$#" -gt 0 ] || { echo 'usage: rust-audit DIR...' >&2; exit 2; }
+tmp="$(mktemp -d)"
+trap 'rm -rf -- "$tmp"' EXIT
+today="$(date -u +%F)"
+# Automatic ignores would make a needed exception look unused.
+: > "$tmp/empty.toml"
+
+advisories() {
+  # Start with vulnerabilities because a group alone is not evidence of a finding.
+  jq -sr --argjson status "$1" '
+    def required: if type == "string" and length > 0 then . else error("missing field") end;
+    if length != 1 or (.[0].results | type) != "array" or .[0].error != null then error("invalid report") end |
+    [.[0].results[].packages[] as $p |
+      $p.vulnerabilities[]? as $v | ($v.id | required) as $id |
+      (first($p.groups[]? | select(.ids | index($id))) // {ids: [$id]}) as $g |
+      [($g.max_severity | if . == null or . == "" then "unknown" else . end), ($p.package.name | required), ($p.package.version | required),
+       ($g.ids | join(",")), ($v.summary // $v.details // $id)]]
+    | if ($status == 0 and length == 0) or ($status == 1 and length > 0)
+      then unique_by(.[1:4])[] | @tsv else error("inconsistent scan") end
+  ' "$tmp/report.json" > "$tmp/advisories" 2>/dev/null
+}
+
+ask() {
+  local status=0
+  problem=''
+  osv-scanner scan source --lockfile "$1/Cargo.lock" --format json --config "$tmp/empty.toml" > "$tmp/report.json" 2> "$tmp/errors" || status=$?
+  if [ ! -f "$1/Cargo.lock" ]; then
+    problem='no Cargo.lock'
+  elif ! awk '/^[[:space:]]*\[/ { pkg = ($0 ~ /^[[:space:]]*\[\[package\]\]/) }
+    pkg && /^[[:space:]]*source[[:space:]]*=[[:space:]]*"(registry|sparse)\+[^"]+"/ { found = 1 }
+    END { exit !found }' "$1/Cargo.lock"; then
+    problem='the audit checked no package'
+  elif ! advisories "$status"; then
+    problem="exit $status, the audit did not finish"
+  fi
+}
+
+failed=0
+for dir in "$@"; do
+  ask "$dir"
+  : > "$tmp/exceptions"
+  if [ -f "$dir/osv-scanner.toml" ]; then
+    awk -F' = ' '/^\[\[IgnoredVulns\]\]/ { if (n++) print id "\t" until "\t" reason; id = until = reason = "" }
+      $1 == "id" { gsub(/"/, "", $2); id = $2 } $1 == "ignoreUntil" { until = $2 } $1 == "reason" { gsub(/"/, "", $2); reason = $2 }
+      END { if (n) print id "\t" until "\t" reason }' "$dir/osv-scanner.toml" > "$tmp/exceptions"
+  fi
+  if [ -n "$problem" ]; then
+    failed=1
+    result="ERROR: $problem, so it says nothing about the packages"
+    tail -n 40 "$tmp/errors" > "$tmp/report"
+  else
+    awk -F'\t' -v today="$today" -v exceptions="$tmp/exceptions" '
+      BEGIN { while ((getline line < exceptions) > 0) { split(line, e, "\t"); until[e[1]] = e[2]; reason[e[1]] = e[3] } }
+      {
+        count = split($4, ids, ",")
+        date = ""
+        for (i = 1; i <= count; i++) {
+          id = ids[i]
+          if (!(id in until)) continue
+          used[id] = 1
+          if (until[id] ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/ && until[id] >= today && reason[id] != "") date = until[id]
+          else bad[id] = 1
+        }
+        if (date != "") print "excepted until " date ": " $1 " " $2 " " $3 " " $4
+        else print "FINDING " $1 " " $2 " " $3 " " $4 " " $5
+      }
+      END { for (id in bad) print "FINDING exception " id " ended or has no date or reason"; for (id in until) if (!(id in used)) print "FINDING exception " id " is not needed any more" }' "$tmp/advisories" > "$tmp/report"
+    result='no findings'
+    if grep -q '^excepted' "$tmp/report"; then result='only excepted findings'; fi
+    if grep -q '^FINDING' "$tmp/report"; then result=findings; fi
+    if [ -n "${FINDINGS_FILE:-}" ]; then
+      while IFS= read -r line; do
+        case "$line" in 'FINDING '*) printf 'rust %s (%s)\n' "${line#FINDING }" "$dir" ;; esac
+      done < "$tmp/report" >> "$FINDINGS_FILE"
+    fi
+  fi
+  printf 'rust audit (%s): %s\n' "$dir" "$result"
+  cat "$tmp/report"
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || {
+    printf '### rust audit (%s): %s\n\n```text\n' "$dir" "$result"
+    head -c 200000 "$tmp/report"
+    printf '\n```\n'
+  } >> "$GITHUB_STEP_SUMMARY"
+done
+exit "$failed"
