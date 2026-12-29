@@ -18,15 +18,14 @@ true. The reason goes to stderr. Any doubt, missing data or API error is false, 
 True needs all of this:
   - the first attempt of a push to the branch that adds one commit, squashed or a merge, on top
     of the commit before it (a rerun runs everything)
-  - one merged pull request of this repository made that commit, and its head has the same git tree,
-    which includes the workflow files
-  - the head contains the commit before the push
+  - one merged pull request of this repository made that commit
   - the newest pull_request run of the workflow on that head is complete and green, and every job of
     it succeeded; a skipped job counts as not run, except the one of --may-skip
   - the step named "STEP TREE" of the job JOB succeeded in it, where TREE is the git tree of the push.
-    The workflow puts the tree of its own checkout into that name, because a pull_request run tests a
-    merge commit and not the head, and runs the step only when nothing was left out. A run on another
-    base, or of the affected packages only, is no proof
+    The workflow puts the tree of its own checkout into that name and runs the step only when nothing
+    was left out. A pull_request run tests the merge of the head into the branch, so the head may be
+    behind: the names say whether the branch moved in between. The tree holds every file, the workflow
+    files too. A run on another base, or of the affected packages only, is no proof
 
 The caller keeps its required check: it reports success for skipped heavy jobs only when the answer
 was true. Call it only from a workflow without tags, releases or deployments, and give its job the
@@ -120,10 +119,6 @@ head="$(read_api "commits/$GITHUB_SHA/pulls?per_page=100" '
     and .base.repo.full_name == $repo and .head.repo.full_name == $repo)]
   | select(length == 1) | .[0].head.sha')" || no "not exactly one merged pull request of this repository made this commit"
 [[ "$head" =~ $sha_re ]] || no "the head of the pull request is unknown"
-head_tree="$(read_api "git/commits/$head" .tree.sha)" || no "the head of the pull request cannot be read"
-[ "$head_tree" = "$tree" ] || no "the pull request tested another tree"
-read_api "compare/$before...$head" 'select(.behind_by == 0 and .merge_base_commit.sha == "'"$before"'") | "yes"' >/dev/null ||
-  no "the head of the pull request did not contain main as it was before the merge"
 
 run="$(read_api "actions/workflows/$workflow/runs?head_sha=$head&event=pull_request&per_page=100" '
   select(.total_count == (.workflow_runs | length)) | .workflow_runs | max_by(.run_number)
@@ -141,5 +136,5 @@ read_api "actions/runs/$run/jobs?per_page=100" '
   | select(length == 1 and .[0].conclusion == "success") | "yes"' >/dev/null ||
   no "the run of the pull request left out a job or a part of the tests, or tested another tree"
 
-printf '%s: %s has the tree of %s, which passed %s in run %s\n' "$PROG" "$GITHUB_SHA" "$head" "$workflow" "${run%%/*}" >&2
+printf '%s: %s has the tree %s, which passed %s in run %s of the pull request\n' "$PROG" "$GITHUB_SHA" "$tree" "$workflow" "${run%%/*}" >&2
 echo proven=true
