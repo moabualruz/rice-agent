@@ -64,6 +64,12 @@ change() {
 
 reset
 answer true "a proven tree" "passed ci.yml in run 77"
+for f in event commit pulls runs jobs; do
+  reset
+  echo '{}' >>"$tmp/api/$f"
+  answer false "multiple JSON documents in $f" "run everything"
+done
+reset
 answer false "a pull request run" "not push" GITHUB_EVENT_NAME=pull_request
 answer false "a schedule" "not push" GITHUB_EVENT_NAME=schedule
 answer false "a tag" "the ref is not main" GITHUB_REF=refs/tags/v1.0.0
@@ -128,6 +134,12 @@ args=(--may-skip other --may-skip native)
 native native completed skipped; answer true "the second named job was skipped" "passed ci.yml"
 native third completed skipped; answer false "a third job was skipped" "left out"
 native other,native completed skipped; answer false "both names in one job" "left out"
+args=(--may-skip -native)
+native -native completed skipped; answer true "a leading dash in a job name" "passed ci.yml"
+printf '#!/usr/bin/env bash\nexit 5\n' > "$tmp/bin/jq"
+chmod +x "$tmp/bin/jq"
+answer false "jq fails building the list" "run everything"
+rm "$tmp/bin/jq"
 args=()
 native native completed skipped; answer false "the job was skipped without the option" "left out"
 

@@ -14,8 +14,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/moabualruz/rice-agent/internal/cli"
+	"github.com/moabualruz/rice-agent/internal/fslock"
 	"github.com/moabualruz/rice-agent/internal/manifest"
 	"github.com/moabualruz/rice-agent/internal/paths"
 )
@@ -29,7 +31,8 @@ preserving its mode, and record it in <repo>/.agent-dry/vendor.json and
 Never stages or commits; prints the changed files relative to the repo.
 
 --check verifies integrity (every file matches SHA256SUMS and vendor.json) and drift (every file
-matches the tool's current content in the root; drift prints "outdated" with both hashes).
+matches the tool's current content and executable bit in the root; content drift prints "outdated"
+with both hashes).
 
 Options:
   --into <repo>     repository to copy into
@@ -245,6 +248,18 @@ func vendorCopy(env *cli.Env, name, repo, as string, dryRun bool) int {
 	mode := srcInfo.Mode().Perm()
 	sum := sha256Bytes(data)
 
+	unlock, err := fslock.Lock([]string{repo}, 3*time.Second)
+	if err != nil {
+		return cli.Envf(env, "vendor: %v", err)
+	}
+	defer unlock()
+	jsonPath := filepath.Join(repo, VendorDir, VendorJSON)
+	sumsPath := filepath.Join(repo, VendorDir, VendorSums)
+	for _, p := range []string{jsonPath, sumsPath} {
+		if err := noSymlinkBetween(repo, p); err != nil {
+			return cli.Envf(env, "vendor: %v", err)
+		}
+	}
 	m, err := readVendorManifest(repo)
 	if errors.Is(err, fs.ErrNotExist) {
 		m = &VendorManifest{}
@@ -266,12 +281,10 @@ func vendorCopy(env *cli.Env, name, repo, as string, dryRun bool) int {
 	}
 	sums := sumsContent(merged)
 
-	jsonPath := filepath.Join(repo, VendorDir, VendorJSON)
-	sumsPath := filepath.Join(repo, VendorDir, VendorSums)
 	var changed []string
 	if old, err := os.ReadFile(dst); err != nil || !bytes.Equal(old, data) {
 		changed = append(changed, rel)
-	} else if info, err := os.Stat(dst); err != nil || info.Mode().Perm() != mode {
+	} else if !matchesMode(dst, mode) {
 		changed = append(changed, rel)
 	}
 	if old, err := os.ReadFile(jsonPath); err != nil || !bytes.Equal(old, jsonBytes) {
@@ -289,27 +302,10 @@ func vendorCopy(env *cli.Env, name, repo, as string, dryRun bool) int {
 		}
 		return cli.ExitOK
 	}
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+	if err := writeVendorFiles(repo, []vendorOutput{
+		{dst, data, mode}, {jsonPath, jsonBytes, 0o644}, {sumsPath, sums, 0o644},
+	}); err != nil {
 		return cli.Envf(env, "vendor: %v", err)
-	}
-	if err := noSymlinkBetween(repo, dst); err != nil {
-		fmt.Fprintf(env.Stderr, "rice-agent: vendor: %v\n", err)
-		return cli.ExitNegative
-	}
-	if err := writeFileAtomic(dst, data, mode); err != nil {
-		return cli.Envf(env, "vendor: %v", err)
-	}
-	if err := os.MkdirAll(filepath.Join(repo, VendorDir), 0o755); err != nil {
-		return cli.Envf(env, "vendor: %v", err)
-	}
-	if err := writeFileAtomic(jsonPath, jsonBytes, 0o644); err != nil {
-		return cli.Envf(env, "vendor: %v", err)
-	}
-	if err := writeFileAtomic(sumsPath, sums, 0o644); err != nil {
-		return cli.Envf(env, "vendor: %v", err)
-	}
-	if got, err := sha256File(dst); err != nil || got != sum {
-		return cli.Envf(env, "vendor: verification of %s failed", rel)
 	}
 	for _, c := range changed {
 		fmt.Fprintln(env.Stdout, c)
@@ -320,10 +316,58 @@ func vendorCopy(env *cli.Env, name, repo, as string, dryRun bool) int {
 	return cli.ExitOK
 }
 
+// Git keeps only the executable bit; the other bits depend on the umask of the checkout.
+func matchesMode(path string, mode fs.FileMode) bool {
+	info, err := os.Stat(path)
+	return err == nil && (info.Mode()&0o111 != 0) == (mode&0o111 != 0)
+}
+
+type vendorOutput struct {
+	path string
+	data []byte
+	mode fs.FileMode
+}
+
+func writeVendorFiles(repo string, files []vendorOutput) (err error) {
+	paths := make([]string, len(files))
+	for i, file := range files {
+		paths[i] = file.path
+	}
+	tx, err := prepareInstall(paths)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, tx.finish()) }()
+	staged := make([]string, len(files))
+	for i, file := range files {
+		if err := noSymlinkBetween(repo, file.path); err != nil {
+			return err
+		}
+		staged[i], err = stageFile(file.path, file.data, file.mode)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(staged[i])
+	}
+	for i, file := range files {
+		if err := publishFile(staged[i], file.path); err != nil {
+			return err
+		}
+	}
+	for _, file := range files {
+		got, err := os.ReadFile(file.path)
+		if err != nil || !bytes.Equal(got, file.data) || !matchesMode(file.path, file.mode) {
+			return fmt.Errorf("verification of %s failed", file.path)
+		}
+	}
+	tx.committed = true
+	return nil
+}
+
 var sumLine = regexp.MustCompile(`^([0-9a-f]{64}) [ *](.+)$`)
 
-// CheckVendored compares the copies recorded in repo/.rice-agent with their checksums and with the
-// current tool content under root. The error is set only when nothing could be checked.
+// CheckVendored compares the copies recorded in repo/.agent-dry with their checksums and with the
+// current tool content and executable bit under root. An error means nothing could be checked.
 func CheckVendored(root, repo string) (*VendorReport, error) {
 	m, err := readVendorManifest(repo)
 	if err != nil {
@@ -359,7 +403,8 @@ func CheckVendored(root, repo string) (*VendorReport, error) {
 			fail(f.Path, f.Tool, "integrity", err.Error())
 			continue
 		}
-		actual, err := sha256File(filepath.Join(repo, filepath.FromSlash(f.Path)))
+		dst := filepath.Join(repo, filepath.FromSlash(f.Path))
+		actual, err := sha256File(dst)
 		if err != nil {
 			fail(f.Path, f.Tool, "integrity", "missing or unreadable")
 			continue
@@ -386,6 +431,10 @@ func CheckVendored(root, repo string) (*VendorReport, error) {
 		if current != actual {
 			rep.Findings = append(rep.Findings, VendorFinding{Path: f.Path, Tool: f.Tool, Status: "outdated",
 				Detail: "differs from the tool in the rice-agent root", Want: actual, Current: current})
+			continue
+		}
+		if info, err := os.Stat(t.EntryPath()); err != nil || !matchesMode(dst, info.Mode().Perm()) {
+			fail(f.Path, f.Tool, "outdated", "executable bit differs from the tool in the rice-agent root")
 			continue
 		}
 		rep.Findings = append(rep.Findings, VendorFinding{Path: f.Path, Tool: f.Tool, Status: "ok", Want: actual, Current: current})

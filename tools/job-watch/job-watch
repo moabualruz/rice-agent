@@ -130,9 +130,17 @@ fmt_elapsed() {
   fi
 }
 
+# Only a confirmed missing process makes a startup reservation stale.
+start_occupied() {
+  local reason
+  [[ "$1" =~ ^[1-9][0-9]*$ ]] || return 0
+  reason=$(LC_ALL=C kill -0 "$1" 2>&1) || [[ "$reason" != *"No such process"* ]]
+}
+
 # load_job NAME sets JDIR, J_* fields and STATE (running, exited or lost) plus NOTE.
 # Returns 1 when no record exists.
 load_job() {
+  local owner
   JDIR="$(jobs_root)/$1"
   [ -f "$JDIR/cmd" ] || return 1
   readv J_PID pid
@@ -157,6 +165,13 @@ load_job() {
     return 0
   fi
   if [ -z "$J_PID" ]; then
+    for owner in "${JDIR%/*}/.$1.start"/*; do
+      if [ -d "$owner" ] && [ "${owner##*/}" != "$$" ] && start_occupied "${owner##*/}"; then
+        STATE="running"
+        NOTE="starting; waiting for pid"
+        return 0
+      fi
+    done
     STATE="lost"
     NOTE="no pid recorded; the job never started"
     return 0
@@ -236,6 +251,36 @@ print_status() { # name tail max_bytes
 
 # --- subcommands -----------------------------------------------------------------------------
 
+release_start() {
+  rmdir "$START_LOCK/$$" "$START_LOCK" 2>/dev/null || :
+}
+
+reserve_start() {
+  local root=$1 name=$2 owner stage
+  START_LOCK="$root/.$name.start"
+  for owner in "$START_LOCK"/*; do
+    [ -d "$owner" ] || continue
+    if start_occupied "${owner##*/}"; then
+      die "job '$name' is still running (starting)" 1
+    fi
+    # Only remove the dead owner's marker. A new owner keeps the lock nonempty.
+    rmdir "$owner" 2>/dev/null || :
+  done
+  # Rename into the parent so the PID is visible from the instant we acquire
+  # the name. A nonempty directory cannot be replaced on either BSD or GNU.
+  stage=$(mktemp -d "$root/.start.XXXXXX") || die "cannot stage start" 3
+  mkdir -p "$stage/.$name.start/$$" || die "cannot stage start" 3
+  if ! mv "$stage/.$name.start" "$root/" 2>/dev/null; then
+    rmdir "$stage/.$name.start/$$" "$stage/.$name.start" "$stage" || :
+    if [ -d "$START_LOCK" ] || { load_job "$name" && [ "$STATE" = running ]; }; then
+      die "job '$name' is still running (starting)" 1
+    fi
+    die "cannot reserve job '$name'" 3
+  fi
+  trap release_start EXIT
+  rmdir "$stage"
+}
+
 cmd_start() {
   local name="" dry=0 root i pid pgid self
   while [ $# -gt 0 ]; do
@@ -264,6 +309,10 @@ cmd_start() {
   valid_name "$name" || die "invalid job name '$name' (letters, digits, dot, dash, underscore)"
   [ $# -gt 0 ] || die "start needs a command after --"
   root=$(jobs_root)
+  if [ "$dry" -eq 0 ]; then
+    mkdir -p "$root" 2>/dev/null || die "cannot create state directory $root" 3
+    reserve_start "$root" "$name"
+  fi
   if load_job "$name" && [ "$STATE" = running ]; then
     die "job '$name' is still running (pid $J_PID); stop it or pick another name" 1
   fi
@@ -278,7 +327,6 @@ cmd_start() {
     fi
     return 0
   fi
-  mkdir -p "$root" 2>/dev/null || die "cannot create state directory $root" 3
   if [ -d "$JDIR" ]; then
     rm -f "$JDIR"/pid "$JDIR"/birth "$JDIR"/pgid "$JDIR"/cmd "$JDIR"/cwd "$JDIR"/log \
       "$JDIR"/exit "$JDIR"/started "$JDIR"/ended "$JDIR"/stopped
@@ -296,7 +344,7 @@ cmd_start() {
   # exits at once, so the runner is not a child of the caller.
   (
     set -m
-    "${BASH:-bash}" "$self" __run "$JDIR" "$@" </dev/null >>"$JDIR/log" 2>&1 &
+    "${BASH:-bash}" "$self" __run "$JDIR" "$START_LOCK" "$$" "$@" </dev/null >>"$JDIR/log" 2>&1 &
   ) </dev/null >/dev/null 2>&1
   i=0
   while [ ! -f "$JDIR/pid" ] && [ "$i" -lt "$START_WAIT_TENTHS" ]; do
@@ -318,7 +366,13 @@ cmd_start() {
 cmd_run() {
   local rc birth pgid
   JDIR=$1
-  shift
+  START_LOCK=$2
+  # Pin the reservation if the starter dies. A late runner whose starter
+  # already lost the reservation must never write into a newer job.
+  mkdir "$START_LOCK/$$" || exit 3
+  trap release_start EXIT
+  [ -d "$START_LOCK/$3" ] || exit 3
+  shift 3
   trap '' HUP
   trap ':' TERM INT
   birth=$(proc_birth "$$")
@@ -327,6 +381,8 @@ cmd_run() {
   write_atomic "$JDIR/birth" "$birth"
   write_atomic "$JDIR/pgid" "$pgid"
   write_atomic "$JDIR/pid" "$$"
+  release_start
+  trap - EXIT
   set +e
   "$@"
   rc=$?
@@ -452,6 +508,7 @@ cmd_stop() {
   valid_name "$name" || die "invalid job name '$name'"
   load_job "$name" || die "no such job: $name (job-watch list shows jobs)"
   if [ "$STATE" = running ]; then
+    [ -n "$J_PID" ] || die "job '$name' is still starting; no signal sent" 1
     cur_pgid=$(proc_pgid "$J_PID")
     if [ "$cur_pgid" != "$J_PGID" ] || [ "$J_PGID" != "$J_PID" ]; then
       die "job '$name' pid $J_PID is in group ${cur_pgid:-?}, recorded ${J_PGID:-?}; refusing to signal" 1

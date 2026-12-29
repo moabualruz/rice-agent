@@ -46,7 +46,7 @@ ask() { # LOCK-DIR: total and problem of the audit; the answer is in report.json
   npm audit --prefix "$1" --package-lock-only --json --registry=https://registry.npmjs.org/ > "$tmp/report.json" 2> "$tmp/errors" || status=$?
   # npm exits 1 both for findings and for an audit that failed; only the counts tell them apart.
   known='select(.error == null) | [.metadata.vulnerabilities.total, .metadata.dependencies.total] | select(all(.[]; type == "number" and . >= 0 and floor == .)) | join("/")'
-  known="$(jq -er "$known" "$tmp/report.json" 2>/dev/null)" || known=''
+  known="$(jq -ser "select(length == 1) | .[0] | $known" "$tmp/report.json" 2>/dev/null)" || known=''
   case "$status/$known" in
     */*/0) problem='the audit checked no package' ;;
     0/0/* | 1/[1-9]*/*) total="${known%/*}" ;;
@@ -95,7 +95,11 @@ for dir in "$@"; do
     if grep -q '^FINDING' "$tmp/report"; then result=findings; fi
   fi
   case "$result" in ERROR*) failed=1 ;; esac
-  [ -z "${FINDINGS_FILE:-}" ] || sed -n "s|^FINDING \\(.*\\)|npm \\1 ($dir)|p" "$tmp/report" >> "$FINDINGS_FILE"
+  if [ -n "${FINDINGS_FILE:-}" ]; then
+    while IFS= read -r line; do
+      case "$line" in 'FINDING '*) printf 'npm %s (%s)\n' "${line#FINDING }" "$dir" ;; esac
+    done < "$tmp/report" >> "$FINDINGS_FILE"
+  fi
   printf 'npm audit (%s): %s\n' "$dir" "$result"
   cat "$tmp/report"
   [ -z "${GITHUB_STEP_SUMMARY:-}" ] || {

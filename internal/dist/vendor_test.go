@@ -2,11 +2,15 @@ package dist
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/moabualruz/rice-agent/internal/cli"
 )
 
 func vendorVars(root, home string) map[string]string {
@@ -183,5 +187,99 @@ func TestCheckVendoredMissingSums(t *testing.T) {
 	rep, err := CheckVendored(root, repo)
 	if err != nil || rep.Clean() {
 		t.Fatalf("missing SHA256SUMS accepted: %+v %v", rep, err)
+	}
+}
+
+func TestVendorConcurrentUpdates(t *testing.T) {
+	root, repo := fixtureRoot(t), tempDir(t)
+	vars := vendorVars(root, tempDir(t))
+	// vendorRef asks for PATH just after reading the manifest. Let both
+	// writers reach that point together unless the first holds the lock.
+	ready := make(chan struct{}, 2)
+	release := make(chan struct{})
+	env := &cli.Env{Stdout: io.Discard, Stderr: io.Discard, Getenv: func(k string) string {
+		if k == "PATH" {
+			ready <- struct{}{}
+			<-release
+		}
+		return vars[k]
+	}}
+	done := make(chan int, 2)
+	for _, name := range []string{"dfx-hello", "dfx-active"} {
+		go func() { done <- vendorCopy(env, name, repo, "", false) }()
+	}
+	<-ready
+	select {
+	case <-ready:
+	case <-time.After(200 * time.Millisecond):
+	}
+	close(release)
+	a, b := <-done, <-done
+	if a != 0 || b != 0 {
+		t.Fatalf("vendor exit codes %d and %d", a, b)
+	}
+	rep, err := CheckVendored(root, repo)
+	if err != nil || !rep.Clean() || len(rep.Findings) != 2 {
+		t.Fatalf("both successful updates must be recorded: %+v, %v", rep, err)
+	}
+}
+
+func TestVendorMetadataFailurePreservesCopy(t *testing.T) {
+	root, repo := fixtureRoot(t), tempDir(t)
+	vars := vendorVars(root, tempDir(t))
+	args := []string{"vendor", "dfx-hello", "--into", repo}
+	if code, _, msg := run(t, vars, args...); code != 0 {
+		t.Fatal(msg)
+	}
+	entry := filepath.Join("tools", "dfx-hello", "dfx-hello")
+	old := readFile(t, filepath.Join(repo, entry))
+	writeFile(t, filepath.Join(root, entry), old+"# update\n", 0o755)
+	meta := filepath.Join(repo, VendorDir)
+	manifest := readFile(t, filepath.Join(meta, VendorJSON))
+	sums := filepath.Join(meta, VendorSums)
+	checksums := readFile(t, sums)
+	if os.Geteuid() == 0 {
+		// Root can bypass directory permissions. Block the last rename instead.
+		if err := os.Rename(sums, sums+".saved"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(sums, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		sums += ".saved"
+	} else {
+		if err := os.Chmod(meta, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(meta, 0o755)
+	}
+	if code, _, msg := run(t, vars, args...); code != 3 {
+		t.Fatalf("metadata write: got %d, want 3: %s", code, msg)
+	}
+	if readFile(t, filepath.Join(repo, entry)) != old {
+		t.Fatal("failed metadata write replaced the script")
+	}
+	if readFile(t, filepath.Join(meta, VendorJSON)) != manifest || readFile(t, sums) != checksums {
+		t.Fatal("failed metadata write changed metadata")
+	}
+}
+
+func TestVendorPermissionDrift(t *testing.T) {
+	root, repo := fixtureRoot(t), tempDir(t)
+	vars := vendorVars(root, tempDir(t))
+	if code, _, msg := run(t, vars, "vendor", "dfx-hello", "--into", repo, "--as", "script"); code != 0 {
+		t.Fatal(msg)
+	}
+	if err := os.Chmod(filepath.Join(repo, "script"), 0o775); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := run(t, vars, "vendor", "--check", repo); code != 0 {
+		t.Fatalf("another umask is no drift: %d %q", code, out)
+	}
+	if err := os.Chmod(filepath.Join(repo, "script"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, _ := run(t, vars, "vendor", "--check", repo); code != 1 || !strings.Contains(out, "outdated script") {
+		t.Fatalf("permission drift: %d %q", code, out)
 	}
 }

@@ -133,7 +133,7 @@ if [ -z "$logs" ]; then
 fi
 
 printf '{}' > "$tmp/map"
-if [ -n "$map" ]; then jq -e . "$map" > "$tmp/map" 2>/dev/null || all "the map cannot be read"; fi
+if [ -n "$map" ]; then jq -se 'select(length == 1) | .[0]' "$map" > "$tmp/map" 2>/dev/null || all "the map cannot be read"; fi
 jq -e 'def strings_only: type == "array" and all(.[]; type == "string");
   type == "object" and all(.[]; type == "array") and all((.builds, .lists, .reads, .testReads, .runs) // [] | .[]; type == "object")
   and (keys - ["all","always","builds","ignore","lists","reads","runs","testReads"]) == []

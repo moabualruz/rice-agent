@@ -58,6 +58,17 @@ echo '{"ImportPath":"example.org/m/internal/b","Action":"build-output","Output":
 for part in other built blank; do run --list list listed "$part"; check "a part without a test run beside a good one: $part" "3 yes" "$code $(has "$part holds no event of a test run")"; done
 { cat listed; printf '{"Action":"start","Package":"example.org/m/internal/b"}\n'; } > died; run --list list listed died
 check 'a part that was cut off between two lines' '3 yes' "$code $(has 'died ends before the result of example.org/m/internal/b')"
+{ cat listed; printf '{"Action":"start","Package":"example.org/m/internal/a"}\n'; } > retry
+run --list list retry
+check 'a retry cut off after start' '3 yes' "$code $(has 'retry ends before the result of example.org/m/internal/a')"
+end internal/a >> retry; run --list list retry
+check 'a completed retry' 0 "$code"
+printf '# Required\nnet/http TestA\n' > required
+printf '{"Action":"pass","Package":"net/http","Test":"TestA"}\n{"Action":"pass","Package":"net/http"}\n' > foreign
+run --passed Required --list required foreign
+check 'a foreign pass cannot satisfy a local test' '1 yes' "$code $(has 'did not pass: net/http TestA')"
+sed 's/pass/skip/g' foreign > foreign-skip; run --list required foreign-skip
+check 'a local entry cannot excuse a foreign skip' 1 "$code"
 # jq that fails at call number DIES_AT: no failure of it may look like a run without a new skip.
 mkdir dies; REAL_JQ="$(command -v jq)"; export REAL_JQ
 cat > dies/jq <<'JQ'
