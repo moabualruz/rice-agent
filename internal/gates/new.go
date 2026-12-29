@@ -73,7 +73,8 @@ Flags:
   --side-effects <level>    read (default), write-local, remote-read, remote-write, destructive;
                             anything above read adds --dry-run
   --extends <tool>          existing tool this one extends; clears a G2 match on it
-  --distinct-from <tool>    similar existing tool this one stays apart from; needs --reason
+  --distinct-from <tool>    similar existing tool this one stays apart from; needs --reason; repeat both
+                            for more tools, the reasons in the same order
   --reason <text>           why it is distinct, at least 10 characters
   --dry-run                 print the plan and write nothing
   --no-advisory             skip the reuse advisory (for tests and scripts)
@@ -91,7 +92,8 @@ Example:
 
 type newOpts struct {
 	name, kind, scope, task, language, summary, sideEffects string
-	extends, distinctFrom, reason                           string
+	extends                                                 string
+	distinctFrom                                            []manifest.Distinct
 	intents                                                 []string
 	dryRun, noAdvisory                                      bool
 }
@@ -134,8 +136,8 @@ func runNew(env *cli.Env) int {
 	if o.extends != "" {
 		covered[o.extends] = true
 	}
-	if o.distinctFrom != "" {
-		covered[o.distinctFrom] = true
+	for _, d := range o.distinctFrom {
+		covered[d.Tool] = true
 	}
 	all := duplicates(ix, query, "", nil, false)
 	if hits := duplicates(ix, query, "", covered, false); len(hits) > 0 {
@@ -196,7 +198,7 @@ func runNew(env *cli.Env) int {
 // parseNew returns the options, or an exit code (>= 0) when the command is already done.
 func parseNew(env *cli.Env) (*newOpts, int) {
 	o := &newOpts{}
-	var intents stringList
+	var intents, distinct, reasons stringList
 	fs := flag.NewFlagSet("new", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	fs.StringVar(&o.kind, "kind", "", "")
@@ -207,8 +209,8 @@ func parseNew(env *cli.Env) (*newOpts, int) {
 	fs.Var(&intents, "intent", "")
 	fs.StringVar(&o.sideEffects, "side-effects", "read", "")
 	fs.StringVar(&o.extends, "extends", "", "")
-	fs.StringVar(&o.distinctFrom, "distinct-from", "", "")
-	fs.StringVar(&o.reason, "reason", "", "")
+	fs.Var(&distinct, "distinct-from", "")
+	fs.Var(&reasons, "reason", "")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "")
 	fs.BoolVar(&o.noAdvisory, "no-advisory", false, "")
 	pos, err := parseInterleaved(fs, env.Args)
@@ -289,18 +291,22 @@ func parseNew(env *cli.Env) (*newOpts, int) {
 	if len(o.intents) > 12 {
 		return nil, cli.Usagef(env, "new: at most 12 intents, got %d", len(o.intents))
 	}
-	if (o.distinctFrom == "") != (o.reason == "") {
-		return nil, cli.Usagef(env, "new: --distinct-from and --reason go together")
+	if len(distinct) != len(reasons) {
+		return nil, cli.Usagef(env, "new: --distinct-from and --reason go together, one reason for each tool")
 	}
-	if o.reason != "" {
-		if err := checkText(o.reason, 10, 300); err != nil {
+	named := map[string]bool{"": true}
+	for i, tool := range distinct {
+		if named[tool] {
+			return nil, cli.Usagef(env, "new: --distinct-from %q is empty or given twice", tool)
+		}
+		named[tool] = true
+		if err := checkText(reasons[i], 10, 300); err != nil {
 			return nil, cli.Usagef(env, "new: --reason %v", err)
 		}
+		o.distinctFrom = append(o.distinctFrom, manifest.Distinct{Tool: tool, Reason: reasons[i]})
 	}
-	for _, ref := range []string{o.extends, o.distinctFrom} {
-		if ref == o.name {
-			return nil, cli.Usagef(env, "new: a tool cannot extend or be distinct from itself")
-		}
+	if o.extends == o.name || named[o.name] {
+		return nil, cli.Usagef(env, "new: a tool cannot extend or be distinct from itself")
 	}
 	return o, -1
 }
@@ -457,9 +463,7 @@ func toolManifest(o *newOpts, d tmplData) *manifest.Tool {
 	} else {
 		t.Test = "go test ."
 	}
-	if o.distinctFrom != "" {
-		t.DistinctFrom = []manifest.Distinct{{Tool: o.distinctFrom, Reason: o.reason}}
-	}
+	t.DistinctFrom = o.distinctFrom
 	return t
 }
 

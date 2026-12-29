@@ -4,6 +4,8 @@
 # Promoted from the maintainer's Rice repositories' scripts/install-vendir.sh, which six of them carried
 # byte-identically; callers keep invoking it as `install-vendir.sh DEST`. Nothing is installed
 # system-wide.
+# A repository that vendors rice-release's fetch-asset.sh gets its retries, its cache and its mirror:
+# it is used when it lies in tools/fetch or templates/fetch beside this script's folder.
 set -euo pipefail
 
 VERSION=v0.46.2
@@ -20,6 +22,10 @@ Usage: install-vendir [--dry-run] DEST
 Download vendir $VERSION for this OS and architecture to DEST, verify its pinned SHA-256, make it
 executable and print its version. DEST's directory is created when missing.
 
+Environment:
+  RICE_FETCH_ASSET  path of fetch-asset.sh; default: ../tools/fetch or ../templates/fetch beside this
+                    script's folder. Without one the file is downloaded directly from GitHub.
+
 Options:
   --dry-run   print the asset, URL and pinned checksum; download and write nothing
   -h, --help  show this help
@@ -28,7 +34,7 @@ Exit codes:
   0  installed (or dry run printed)
   1  no pinned build for this platform, download failed or checksum mismatch
   2  usage error
-  3  curl missing
+  3  curl or the named fetch-asset.sh is missing
 
 Example:
   install-vendir "\$HOME/.local/share/vendir/vendir"
@@ -87,8 +93,24 @@ mingw* | msys* | cygwin*) asset=vendir-windows-amd64.exe want=$SHA_WINDOWS_AMD64
 esac
 url="https://github.com/carvel-dev/vendir/releases/download/$VERSION/$asset"
 
+fetch="${RICE_FETCH_ASSET:-}"
+if [ -n "$fetch" ]; then
+  [ -f "$fetch" ] || {
+    echo "install-vendir: RICE_FETCH_ASSET is not a file: $fetch" >&2
+    exit 3
+  }
+else
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  for candidate in "$here/../tools/fetch/fetch-asset.sh" "$here/../templates/fetch/fetch-asset.sh"; do
+    if [ -f "$candidate" ]; then
+      fetch="$candidate"
+      break
+    fi
+  done
+fi
+
 if [ "$dry_run" -eq 1 ]; then
-  printf 'asset %s\nurl %s\nsha256 %s\ndest %s\n' "$asset" "$url" "$want" "$dest"
+  printf 'asset %s\nurl %s\nsha256 %s\ndest %s\ndownload %s\n' "$asset" "$url" "$want" "$dest" "${fetch:-direct}"
   exit 0
 fi
 command -v curl >/dev/null 2>&1 || {
@@ -97,9 +119,19 @@ command -v curl >/dev/null 2>&1 || {
 }
 
 mkdir -p "$(dirname "$dest")"
+if [ -n "$fetch" ]; then
+  # fetch-asset.sh checks the checksum and puts the file in place only when it is right.
+  bash "$fetch" "$url" "$want" "$dest" || {
+    echo "install-vendir: download failed: $url" >&2
+    exit 1
+  }
+  chmod +x "$dest"
+  "$dest" version
+  exit 0
+fi
 tmp="$(mktemp "${dest}.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
-if ! curl -fsSL --retry 3 -o "$tmp" "$url"; then
+if ! curl -fsSL --retry 3 --connect-timeout 20 --speed-limit 1000 --speed-time 30 -o "$tmp" "$url"; then
   echo "install-vendir: download failed: $url" >&2
   exit 1
 fi

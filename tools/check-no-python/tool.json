@@ -1,0 +1,42 @@
+{
+  "schema": "tool/v1",
+  "name": "check-no-python",
+  "summary": "Use when CI must prove that a repository holds no Python in its tooling",
+  "intents": [
+    "no python gate",
+    "find tracked python files",
+    "find python calls in scripts and workflows"
+  ],
+  "tags": ["git", "lint", "ci", "policy"],
+  "kind": "script",
+  "scope": "global",
+  "entry": "check-no-python",
+  "language": "bash",
+  "side_effects": "read",
+  "exit_codes": {
+    "0": "no Python found",
+    "1": "Python found",
+    "2": "usage error",
+    "3": "git is missing, or the files could not be read, so nothing is known"
+  },
+  "platforms": ["darwin-arm64", "linux-amd64"],
+  "requires": ["git >= 2.28"],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "check-no-dashes",
+      "reason": "It checks which language the tooling uses, not single characters in added lines"
+    },
+    {
+      "tool": "check-license-headers",
+      "reason": "It checks which language the tooling uses, not license headers"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-29",
+    "builder": "claude-opus-5-6",
+    "task": "rice-kb:.scratch/agent-ecosystem-v1/issues/13-consolidation-backlog.md",
+    "promoted_from": "rice-catalog/scripts/check-no-python.sh and three copies"
+  }
+}

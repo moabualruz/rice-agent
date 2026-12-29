@@ -1,0 +1,62 @@
+{
+  "schema": "tool/v1",
+  "name": "check-forbidden",
+  "summary": "Use when CI must keep listed strings or private addresses out of a repository",
+  "intents": [
+    "forbidden patterns gate",
+    "keep private endpoints out of the repository",
+    "find internal host names in tracked files",
+    "forbid an import or module path"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "check-forbidden",
+  "language": "bash",
+  "side_effects": "read",
+  "exit_codes": {
+    "0": "nothing on the lists was found",
+    "1": "something was found, or an --allow entry is not needed",
+    "2": "usage error",
+    "3": "git or awk is missing, a list is missing, empty or broken, or a file could not be read, so nothing is known"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "git >= 2.28",
+    "awk"
+  ],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "check-no-dashes",
+      "reason": "It takes its rules from a file of the repository, dashes are one fixed rule for added lines"
+    },
+    {
+      "tool": "check-no-python",
+      "reason": "It takes its rules from a file of the repository, not one fixed language rule"
+    },
+    {
+      "tool": "check-license-headers",
+      "reason": "It fails on text that is there, not on a header that is missing"
+    },
+    {
+      "tool": "security-issue",
+      "reason": "It searches tracked files for listed text, security-issue publishes the findings of a scan on GitHub"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-29",
+    "builder": "claude-opus-5-6",
+    "task": "rice-kb:.scratch/agent-ecosystem-v1/issues/13-consolidation-backlog.md",
+    "promoted_from": "rice-edit and rice-catalog scripts/check-forbidden.sh and check-private-endpoints.sh and their copies"
+  },
+  "tags": [
+    "git",
+    "lint",
+    "ci",
+    "privacy"
+  ]
+}

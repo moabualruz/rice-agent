@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# check-no-python: reject Python in a repository's own tooling.
+#
+# Canonical home: rice-agent tools/check-no-python. Repositories vendor this file unchanged as
+# scripts/check-no-python.sh. A file with one of these two names is never searched for calls, and
+# the name itself, or "no-" and the language as the name of the rule, is no finding.
+#
+# When Git or a file cannot be read, nothing is "clean": the check ends with exit 3.
+set -euo pipefail
+
+PROG="${0##*/}"
+LIMIT=100
+MAX_TEXT=300
+export LC_ALL=C
+
+usage() {
+  cat <<EOF
+Usage: $PROG [--exclude PATHSPEC]... [--limit N]
+
+Reject Python in the tooling of a Git repository. Looks at the whole repository from any
+subdirectory, at tracked files as they are in the working tree.
+
+Findings:
+  - a tracked Python source, and at the top level a requirements list, pyproject.toml or Pipfile
+  - a call of the interpreter or its package tools in scripts, .githooks, .github or justfile
+
+Options:
+  --exclude PATHSPEC  leave these paths out, for example a vendored folder; repeat for more
+  --limit N           print at most N findings (default 100; 0 prints all); the total is always reported
+  -h, --help          print this help and exit
+
+Output:
+  Findings ("no-python: path" or "no-python: path:line: text"), the summary and every error go
+  to stderr. The clean message goes to stdout and says how many files were looked at.
+
+Exit codes:
+  0  no Python found
+  1  Python found
+  2  usage error
+  3  git is missing, or the files could not be read, so nothing is known
+
+Example:
+  $PROG --exclude third_party
+EOF
+}
+
+usage_error() {
+  printf "no-python: %s\nRun '%s --help' for usage.\n" "$1" "$PROG" >&2
+  exit 2
+}
+unknown() {
+  printf 'no-python: %s, nothing is known\n' "$1" >&2
+  exit 3
+}
+
+excludes=()
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h | --help) usage; exit 0 ;;
+    --exclude | --limit)
+      [ "$#" -ge 2 ] || usage_error "$1 needs a value"
+      if [ "$1" = --limit ]; then LIMIT="$2"; else
+        case "$2" in '' | :*) usage_error "--exclude needs a plain path or pattern, not '$2'" ;; esac
+        excludes+=(":(top,exclude)$2")
+      fi
+      shift 2
+      ;;
+    *) usage_error "unknown argument: $1" ;;
+  esac
+done
+case "$LIMIT" in '' | *[!0-9]* | ??????????*) usage_error "--limit must be a number from 0 to 999999999" ;; esac
+
+command -v git >/dev/null 2>&1 || unknown "git is not installed"
+top="$(git rev-parse --show-toplevel)" && [ -n "$top" ] || unknown "this is not a Git working tree"
+cd "$top" || unknown "the repository cannot be entered"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/check-no-python.XXXXXX")" || unknown "no temporary directory"
+trap 'rm -rf "$tmp"' EXIT
+
+found=0
+report() {
+  found=$((found + 1))
+  if [ "$LIMIT" -eq 0 ] || [ "$found" -le "$LIMIT" ]; then printf 'no-python: %s\n' "$1" >&2; fi
+}
+
+git ls-files -z -- ':(top)' ${excludes[@]+"${excludes[@]}"} >"$tmp/all" || unknown "git cannot list the files"
+files=0
+while IFS= read -r -d '' f; do
+  files=$((files + 1))
+  case "$f" in
+    *.py | requirements*.txt | pyproject.toml | Pipfile) report "${f//$'\n'/?}" ;;
+  esac
+done <"$tmp/all"
+[ "$files" -gt 0 ] || unknown "no tracked file to look at"
+
+# Put together here, so that a search for these words does not find this line.
+word='pyth''on'
+calls="(^|[^[:alnum:]_])(${word}3?|pip3? inst""all|uv r""un)([^[:alnum:]_]|\$)"
+git ls-files -z -- ':(top)scripts' ':(top).githooks' ':(top).github' ':(top)justfile' ${excludes[@]+"${excludes[@]}"} >"$tmp/tooling" ||
+  unknown "git cannot list the files"
+while IFS= read -r -d '' f; do
+  case "${f##*/}" in "check-no-$word" | "check-no-$word.sh") continue ;; esac
+  # Deleted in the working tree, a submodule or a link to nothing: there is no text to read.
+  [ -f "$f" ] || continue
+  sed -E "s/(check-)?no-$word(\\.sh)?/<this check>/g" <"$f" >"$tmp/text" || unknown "${f//$'\n'/?} cannot be read"
+  rc=0
+  grep -naEi -e "$calls" "$tmp/text" >"$tmp/hits" || rc=$?
+  [ "$rc" -le 1 ] || unknown "${f//$'\n'/?} cannot be searched"
+  while IFS= read -r line || [ -n "$line" ]; do
+    report "${f//$'\n'/?}:${line%%:*}: $(printf '%s' "${line#*:}" | tr -d '\000-\010\013-\037' | cut -c "1-$MAX_TEXT")"
+  done <"$tmp/hits"
+done <"$tmp/tooling"
+
+if [ "$found" -gt 0 ]; then
+  if [ "$LIMIT" -gt 0 ] && [ "$found" -gt "$LIMIT" ]; then
+    printf 'no-python: %s more not shown; raise --limit\n' "$((found - LIMIT))" >&2
+  fi
+  printf 'no-python: %s finding(s) in %s tracked files\n' "$found" "$files" >&2
+  exit 1
+fi
+printf 'no-python: clean, %s tracked files\n' "$files"
