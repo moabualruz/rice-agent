@@ -1,0 +1,43 @@
+{
+  "schema": "tool/v1",
+  "name": "check-license-headers",
+  "summary": "Use when CI must prove that tracked sources carry the Apache-2.0 SPDX header",
+  "intents": [
+    "check license headers",
+    "SPDX header gate",
+    "find Go files without license header",
+    "check LICENSE and NOTICE"
+  ],
+  "tags": ["git", "lint", "ci", "license"],
+  "kind": "script",
+  "scope": "global",
+  "entry": "check-license-headers",
+  "language": "bash",
+  "side_effects": "read",
+  "exit_codes": {
+    "0": "every header is there",
+    "1": "a header, LICENSE or NOTICE is missing or wrong",
+    "2": "usage error",
+    "3": "git is missing, there was no file to check, or a file could not be read, so nothing is known"
+  },
+  "platforms": ["darwin-arm64", "linux-amd64"],
+  "requires": ["git >= 2.28"],
+  "test": "bash test.sh",
+  "status": "trial",
+  "distinct_from": [
+    {
+      "tool": "check-no-dashes",
+      "reason": "It checks license headers and license files of whole sources, not single characters in added lines"
+    },
+    {
+      "tool": "check-no-python",
+      "reason": "It checks license headers, not which language the tooling uses"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-29",
+    "builder": "claude-opus-5-6",
+    "task": "rice-kb:.scratch/agent-ecosystem-v1/issues/13-consolidation-backlog.md",
+    "promoted_from": "rice-catalog and rice-review scripts/check-license-headers.sh and two copies"
+  }
+}

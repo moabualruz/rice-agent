@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# check-license-headers: every tracked source carries the Apache-2.0 SPDX header.
+#
+# Canonical home: rice-agent tools/check-license-headers. Repositories vendor this file unchanged
+# as scripts/check-license-headers.sh; nothing here depends on the file name or location.
+#
+# When Git or a file cannot be read, nothing is "clean": the check ends with exit 3.
+set -euo pipefail
+
+PROG="${0##*/}"
+HEADER='SPDX-License-Identifier: Apache-2.0'
+LIMIT=100
+export LC_ALL=C
+
+usage() {
+  cat <<EOF
+Usage: $PROG [--ext SUFFIX]... [--exclude PATHSPEC]... [--notice TEXT] [--allow-empty] [--limit N]
+
+Check that every tracked source of a Git repository has "$HEADER"
+in its first 5 lines. Looks at the whole repository from any subdirectory, at the files as they
+are in the working tree.
+
+Options:
+  --ext SUFFIX        check files with this suffix, without the dot (default go); repeat for more
+  --exclude PATHSPEC  leave these paths out, for example a vendored copy with its own header;
+                      repeat for more
+  --notice TEXT       also check that LICENSE is the Apache License 2.0 and that NOTICE holds TEXT,
+                      usually the copyright line, and names the license
+  --allow-empty       a repository without any such source is clean instead of an error
+  --limit N           print at most N findings (default 100; 0 prints all); the total is always reported
+  -h, --help          print this help and exit
+
+Output:
+  Findings ("license-headers: path: reason"), the summary and every error go to stderr. The clean
+  message goes to stdout and says how many files were looked at.
+
+Exit codes:
+  0  every header is there
+  1  a header, LICENSE or NOTICE is missing or wrong
+  2  usage error
+  3  git is missing, there was no file to check, or a file could not be read, so nothing is known
+
+Example:
+  $PROG --exclude contracts/family --notice "Copyright 2026 The example Authors"
+EOF
+}
+
+usage_error() {
+  printf "license-headers: %s\nRun '%s --help' for usage.\n" "$1" "$PROG" >&2
+  exit 2
+}
+unknown() {
+  printf 'license-headers: %s, nothing is known\n' "$1" >&2
+  exit 3
+}
+
+specs=()
+excludes=()
+notice=""
+allow_empty=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h | --help) usage; exit 0 ;;
+    --allow-empty) allow_empty=1; shift ;;
+    --ext | --exclude | --notice | --limit)
+      [ "$#" -ge 2 ] || usage_error "$1 needs a value"
+      case "$1" in
+        --ext)
+          case "$2" in '' | *[!A-Za-z0-9_]*) usage_error "--ext needs a suffix without the dot, not '$2'" ;; esac
+          specs+=(":(top)*.$2")
+          ;;
+        --exclude)
+          case "$2" in '' | :*) usage_error "--exclude needs a plain path or pattern, not '$2'" ;; esac
+          excludes+=(":(top,exclude)$2")
+          ;;
+        --notice) [ -n "$2" ] || usage_error "--notice needs a text"; notice="$2" ;;
+        --limit) LIMIT="$2" ;;
+      esac
+      shift 2
+      ;;
+    *) usage_error "unknown argument: $1" ;;
+  esac
+done
+case "$LIMIT" in '' | *[!0-9]* | ??????????*) usage_error "--limit must be a number from 0 to 999999999" ;; esac
+[ "${#specs[@]}" -gt 0 ] || specs=(':(top)*.go')
+
+command -v git >/dev/null 2>&1 || unknown "git is not installed"
+top="$(git rev-parse --show-toplevel)" && [ -n "$top" ] || unknown "this is not a Git working tree"
+cd "$top" || unknown "the repository cannot be entered"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/check-license-headers.XXXXXX")" || unknown "no temporary directory"
+trap 'rm -rf "$tmp"' EXIT
+
+found=0
+report() {
+  found=$((found + 1))
+  if [ "$LIMIT" -eq 0 ] || [ "$found" -le "$LIMIT" ]; then printf 'license-headers: %s\n' "$1" >&2; fi
+}
+
+# holds FILE TEXT: a file that cannot be read ends the check, it is never just "without the text".
+holds() {
+  local rc=0
+  grep -qF -e "$2" -- "$1" || rc=$?
+  [ "$rc" -le 1 ] || unknown "$1 cannot be read"
+  return "$rc"
+}
+
+git ls-files -z -- "${specs[@]}" ${excludes[@]+"${excludes[@]}"} >"$tmp/files" || unknown "git cannot list the files"
+files=0
+while IFS= read -r -d '' f; do
+  # Deleted in the working tree or a link to nothing: there is no text to read.
+  [ -f "$f" ] || continue
+  files=$((files + 1))
+  head -n 5 <"$f" >"$tmp/head" || unknown "${f//$'\n'/?} cannot be read"
+  holds "$tmp/head" "$HEADER" || report "${f//$'\n'/?}: no '$HEADER' in the first 5 lines"
+done <"$tmp/files"
+[ "$files" -gt 0 ] || [ "$allow_empty" -eq 1 ] || unknown "no tracked source to check"
+
+if [ -n "$notice" ]; then
+  if [ ! -f LICENSE ]; then report "LICENSE: missing"
+  elif ! { holds LICENSE 'Apache License' && holds LICENSE 'Version 2.0, January 2004'; }; then report "LICENSE: not the Apache License 2.0"; fi
+  if [ ! -f NOTICE ]; then report "NOTICE: missing"
+  else
+    holds NOTICE "$notice" || report "NOTICE: lacks '$notice'"
+    holds NOTICE 'Apache License, Version 2.0' || report "NOTICE: does not name the Apache License, Version 2.0"
+  fi
+fi
+
+if [ "$found" -gt 0 ]; then
+  if [ "$LIMIT" -gt 0 ] && [ "$found" -gt "$LIMIT" ]; then
+    printf 'license-headers: %s more not shown; raise --limit\n' "$((found - LIMIT))" >&2
+  fi
+  printf 'license-headers: %s finding(s), %s sources checked\n' "$found" "$files" >&2
+  exit 1
+fi
+printf 'license-headers: clean, %s sources\n' "$files"
