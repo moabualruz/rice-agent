@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,6 +164,22 @@ func TestNewDuplicateGate(t *testing.T) {
 	tool, err = manifest.Load(filepath.Join(root, "tools", "zz-dup-two"))
 	if err != nil || len(tool.DistinctFrom) != 1 || tool.DistinctFrom[0].Tool != "pr-flow" || tool.DistinctFrom[0].Reason != reason {
 		t.Fatalf("distinct_from not recorded: %v %+v", err, tool)
+	}
+
+	// Two similar tools: both must be named, each keeps its own reason.
+	useIndex(t, nil, hit("pr-flow", "script"), hit("job-watch", "script"))
+	three := []string{"zz-dup-three", "--kind", "script", "--scope", "global", "--task", "rice-kb:issues/04", "--distinct-from", "pr-flow", "--reason", reason}
+	if code, out, _ := run(t, "new", three...); code != 1 || !strings.Contains(out, "job-watch") {
+		t.Errorf("one of two matches named: exit %d, want 1\n%s", code, out)
+	}
+	second := "runs one local job, nothing on a remote host"
+	if code, out, errOut := run(t, "new", append(three, "--distinct-from", "job-watch", "--reason", second)...); code != 0 {
+		t.Fatalf("two --distinct-from: exit %d\n%s%s", code, out, errOut)
+	}
+	tool, err = manifest.Load(filepath.Join(root, "tools", "zz-dup-three"))
+	want := []manifest.Distinct{{Tool: "pr-flow", Reason: reason}, {Tool: "job-watch", Reason: second}}
+	if err != nil || !slices.Equal(tool.DistinctFrom, want) {
+		t.Fatalf("both distinct_from not recorded: %v %+v", err, tool)
 	}
 }
 
@@ -435,6 +452,9 @@ func TestNewUsage(t *testing.T) {
 		"reason alone":        append([]string{"zz-a", "--reason", "a long enough reason"}, ok...),
 		"distinct alone":      append([]string{"zz-a", "--distinct-from", "pr-flow"}, ok...),
 		"short reason":        append([]string{"zz-a", "--distinct-from", "pr-flow", "--reason", "short"}, ok...),
+		"one reason for two":  append([]string{"zz-a", "--distinct-from", "pr-flow", "--distinct-from", "job-watch", "--reason", "a long enough reason"}, ok...),
+		"distinct twice":      append([]string{"zz-a", "--distinct-from", "pr-flow", "--reason", "a long enough reason", "--distinct-from", "pr-flow", "--reason", "a long enough reason"}, ok...),
+		"distinct itself":     append([]string{"zz-a", "--distinct-from", "zz-a", "--reason", "a long enough reason"}, ok...),
 		"extends itself":      append([]string{"zz-a", "--extends", "zz-a"}, ok...),
 		"unknown flag":        append([]string{"zz-a", "--bogus"}, ok...),
 		"too many intents":    append([]string{"zz-a"}, append(manyIntents(13), ok...)...),
