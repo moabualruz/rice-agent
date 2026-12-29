@@ -17,6 +17,8 @@ const usage = `Usage: dep-updates resolve --out DIR [--report FILE]
 
 resolve   look up new versions, write the small ones into package.json, go.mod and their lock files,
           and leave DIR/deps.patch and DIR/summary.md. Major versions are only listed. Needs a clean checkout.
+          Left out, with the reason: runtime dependencies of a package with an identity script, and what the
+          package.json at the top lists under depUpdates.alone, as {"NAME or @SCOPE/*": "REASON"}.
 check     put PATCH into the index of a clean checkout, if it holds new versions in manifests and lock files
           and nothing else. Only small steps upwards; the same version keeps its content. Refuses all the rest.
 
@@ -88,11 +90,19 @@ function clean(text) {
   return (own && own !== PUBLIC ? text.replaceAll(own, 'REGISTRY/') : text).replace(new RegExp(`https?://${PRIVATE.source}[^\\s"']*`, 'g'), 'ADDRESS').replace(new RegExp(PRIVATE.source, 'g'), 'ADDRESS');
 }
 
+// A minor version of the formatter writes the sources differently, so it is a change of its own.
 // Below 1.0 a minor version may break. The packages of the Go project never leave 0.x and keep their promises.
-const isMajor = (name, from, type) => type === 'major' || (type === 'minor' && /^[~^=]*v?0\./.test(from ?? '') && !name.startsWith('golang.org/x/'));
+const isMajor = (name, from, type) => type === 'major' || (type === 'minor' && (name === '@biomejs/biome' || (/^[~^=]*v?0\./.test(from ?? '') && !name.startsWith('golang.org/x/'))));
 
 function plan(report) {
   const taken = [], held = new Map(), skipped = [];
+  const alone = new Map(existsSync('package.json') ? Object.entries(JSON.parse(readFileSync('package.json', 'utf8')).depUpdates?.alone ?? {}) : []);
+  for (const file of git('ls-files', '-z', '--', 'package.json', '*/package.json').split('\0')) {
+    if (!file || isForeign(file) || !lstatSync(file).isFile()) continue;
+    const pkg = JSON.parse(readFileSync(file, 'utf8'));
+    if (typeof pkg.scripts?.identity !== 'string') continue;
+    for (const name of Object.keys(pkg.dependencies ?? {})) alone.set(name, `part of the identity of ${file}`);
+  }
   for (const repository of Object.values(report.repositories ?? {})) {
     if (repository.problems?.some((p) => p.level >= 50)) throw new Failed('Renovate reports an error');
     for (const [manager, files] of Object.entries(repository.packageFiles ?? {})) for (const file of files) for (const dep of file.deps ?? []) {
@@ -104,6 +114,8 @@ function plan(report) {
       for (const u of updates) if (u.updateType !== 'pin' && isMajor(name, dep.currentValue, u.updateType)) held.set(`${name} ${from} -> ${u.newVersion}`, true);
       const small = updates.filter((u) => u.updateType !== 'pin' && !isMajor(name, dep.currentValue, u.updateType)).at(-1);
       if (!small || (manager === 'npm' && !(NPM_SECTIONS.includes(dep.depType) && isSmallStep(dep.currentValue, small.newValue)))) continue;
+      const why = manager === 'npm' ? alone.get(name) ?? alone.get(`${name.split('/')[0]}/*`) : undefined;
+      if (why !== undefined) { skipped.push(`${name} ${from} -> ${small.newVersion}: ${why}, change it on its own`); continue; }
       taken.push({ manager, file: file.packageFile, section: dep.depType, key: dep.depName, name, from, old: dep.currentValue, value: small.newValue, to: small.newVersion });
     }
   }
