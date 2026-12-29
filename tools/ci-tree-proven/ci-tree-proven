@@ -9,7 +9,7 @@ PROG="ci-tree-proven"
 
 usage() {
   cat <<'USAGE'
-Usage: ci-tree-proven --workflow FILE --proof JOB/STEP [--may-skip JOB] [--branch NAME] [--dry-run]
+Usage: ci-tree-proven --workflow FILE --proof JOB/STEP [--may-skip JOB]... [--branch NAME] [--dry-run]
 
 Print proven=true when the run of this push to main would repeat what its merged pull request passed,
 and proven=false otherwise. Append the line to GITHUB_OUTPUT and let the heavy jobs run unless it is
@@ -20,7 +20,7 @@ True needs all of this:
     of the commit before it (a rerun runs everything)
   - one merged pull request of this repository made that commit
   - the newest pull_request run of the workflow on that head is complete and green, and every job of
-    it succeeded; a skipped job counts as not run, except the one of --may-skip
+    it succeeded; a skipped job counts as not run, except those of --may-skip
   - the step named "STEP TREE" of the job JOB succeeded in it, where TREE is the git tree of the push.
     The workflow puts the tree of its own checkout into that name and runs the step only when nothing
     was left out. A pull_request run tests the merge of the head into the branch, so the head may be
@@ -35,9 +35,10 @@ Options:
   --workflow FILE   file name of this workflow, for example ci.yml
   --proof JOB/STEP  step that proves a full run, without the tree that ends its name
   --may-skip JOB    job that the pull request may have skipped. Only for a job that decides for itself
-                    whether it is needed and that the caller starts on the branch whatever the answer is:
-                    this tool then says nothing about it. Any other result than success or skipped still
-                    answers false
+                    whether it is needed and that the caller starts on the branch whatever the answer is,
+                    or that no push runs either, for example a weekly one: this tool then says nothing
+                    about it. Any other result than success or skipped still answers false. Repeat it for
+                    more jobs
   --branch NAME     branch of the pushes (default main)
   --dry-run         same as without it: the tool only reads
 
@@ -64,13 +65,14 @@ usage_error() {
   exit 2
 }
 
-workflow='' proof='' may_skip='' branch=main
+workflow='' proof='' branch=main
+may_skip=()
 while [ "$#" -gt 0 ]; do
   case "$1" in
     -h | --help) usage; exit 0 ;;
     --workflow | --proof | --may-skip | --branch)
       [ "$#" -ge 2 ] && [ -n "$2" ] || usage_error "$1 needs a value"
-      case "$1" in --workflow) workflow="$2" ;; --proof) proof="$2" ;; --may-skip) may_skip="$2" ;; --branch) branch="$2" ;; esac
+      case "$1" in --workflow) workflow="$2" ;; --proof) proof="$2" ;; --may-skip) may_skip+=("$2") ;; --branch) branch="$2" ;; esac
       shift 2 ;;
     --dry-run) shift ;;
     *) usage_error "unknown argument: $1" ;;
@@ -78,7 +80,9 @@ while [ "$#" -gt 0 ]; do
 done
 [[ "$workflow" =~ ^[A-Za-z0-9._-]+\.ya?ml$ ]] || usage_error "--workflow must be the file name of a workflow"
 [[ "$proof" == ?*/?* ]] || usage_error "--proof must be JOB/STEP"
-[ "$may_skip" != "${proof%%/*}" ] || usage_error "--may-skip must not name the job of the proof"
+for job in ${may_skip[@]+"${may_skip[@]}"}; do
+  [ "$job" != "${proof%%/*}" ] || usage_error "--may-skip must not name the job of the proof"
+done
 
 no() {
   printf '%s: run everything: %s\n' "$PROG" "$1" >&2
@@ -104,7 +108,8 @@ done
 [[ "$GITHUB_SHA" =~ $sha_re ]] || no "the commit is not a full SHA"
 
 jq_args=(--arg sha "$GITHUB_SHA" --arg repo "$GITHUB_REPOSITORY" --arg branch "$branch"
-  --arg path ".github/workflows/$workflow" --arg job "${proof%%/*}" --arg step "${proof#*/}" --arg may_skip "$may_skip")
+  --arg path ".github/workflows/$workflow" --arg job "${proof%%/*}" --arg step "${proof#*/}"
+  --argjson may_skip "$(jq -cn '$ARGS.positional' --args ${may_skip[@]+"${may_skip[@]}"})")
 
 before="$(jq -er "${jq_args[@]}" 'select(.after == $sha and .forced == false) | .before' "$GITHUB_EVENT_PATH" 2>/dev/null)" ||
   no "the push event cannot be read or was forced"
@@ -131,7 +136,7 @@ run="$(read_api "actions/workflows/$workflow/runs?head_sha=$head&event=pull_requ
 [ "${run##*/}" = 1 ] || no "the green run of the pull request is a rerun"
 read_api "actions/runs/$run/jobs?per_page=100" '
   select(.total_count == (.jobs | length) and .total_count > 0)
-  | select(all(.jobs[]; .status == "completed" and (.conclusion == "success" or (.conclusion == "skipped" and .name == $may_skip))))
+  | select(all(.jobs[]; .status == "completed" and (.conclusion == "success" or (.conclusion == "skipped" and (.name | IN($may_skip[]))))))
   | [.jobs[] | select(.name == $job) | .steps[] | select(.name == $step + " '"$tree"'")]
   | select(length == 1 and .[0].conclusion == "success") | "yes"' >/dev/null ||
   no "the run of the pull request left out a job or a part of the tests, or tested another tree"
