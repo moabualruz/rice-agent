@@ -80,6 +80,30 @@ if [ "$leftover" = 0 ]; then pass "mismatch removes its temporary file"; else fa
 expect_exit "legacy positional DEST after -- still works in dry run" 0 run --dry-run -- "$tmp/y"
 expect_in "legacy dest echoed" out "dest $tmp/y"
 
+# The shared download helper of a repository: found beside the script's folder, or named.
+expect_exit "dry run without a helper" 0 run --dry-run "$tmp/y"
+expect_in "without a helper the download is direct" out "download direct"
+for place in tools templates; do
+  repo="$tmp/repo-$place"
+  mkdir -p "$repo/scripts" "$repo/$place/fetch"
+  cp "$entry" "$repo/scripts/install-vendir.sh"
+  cat >"$repo/$place/fetch/fetch-asset.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"${STUB_ARGS:?}"
+[ -z "${STUB_FETCH_FAIL:-}" ] || exit "$STUB_FETCH_FAIL"
+printf '#!/bin/sh\necho "vendir version stub"\n' >"$3"
+EOF
+  export STUB_ARGS="$tmp/args-$place"
+  STUB_CURL_FAIL=1 PATH="$stub:$PATH" expect_exit "$place/fetch is used, curl is not" 0 bash "$repo/scripts/install-vendir.sh" "$repo/out/vendir"
+  expect_in "$place/fetch: the installed file runs" out "vendir version stub"
+  want_args="$(printf '%s\n' "https://github.com/carvel-dev/vendir/releases/download/v0.46.2/vendir-linux-amd64" 0b4bad28b765c4cbf0cc2234d0d420bcf2d352b58eb202e9c55263374f95bd71 "$repo/out/vendir")"
+  if [ "$(cat "$STUB_ARGS")" = "$want_args" ]; then pass "$place/fetch gets address, checksum and DEST"; else fail "$place/fetch got other arguments"; fi
+done
+STUB_FETCH_FAIL=7 PATH="$stub:$PATH" expect_exit "a failed helper exits 1 and does not fall back to curl" 1 bash "$repo/scripts/install-vendir.sh" "$repo/no/vendir"
+if [ ! -e "$repo/no/vendir" ]; then pass "a failed helper leaves no DEST"; else fail "a failed helper left DEST"; fi
+RICE_FETCH_ASSET="$repo/templates/fetch/fetch-asset.sh" expect_exit "RICE_FETCH_ASSET names the helper" 0 run "$tmp/named/vendir"
+RICE_FETCH_ASSET="$tmp/none" expect_exit "a named helper that is missing exits 3" 3 run "$tmp/x"
+
 if [ "$fails" -eq 0 ]; then
   echo "all install-vendir tests passed"
 else

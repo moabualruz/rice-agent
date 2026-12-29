@@ -19,7 +19,7 @@
     "0": "installed, or dry run printed",
     "1": "no pinned build for this platform, download failed or checksum mismatch",
     "2": "usage error",
-    "3": "curl missing"
+    "3": "curl or the named fetch-asset.sh is missing"
   },
   "platforms": [
     "darwin-arm64",
