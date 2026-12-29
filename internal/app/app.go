@@ -8,6 +8,11 @@ import (
 )
 
 func Run(env *cli.Env) int {
+	if len(env.Args) == 2 && env.Args[0] == "help" { // help find is find --help
+		env.Args = []string{env.Args[1], "--help"}
+	} else if len(env.Args) > 0 && env.Args[0] == "--version" {
+		env.Args[0] = "version"
+	}
 	if len(env.Args) == 0 || env.Args[0] == "--help" || env.Args[0] == "-h" || env.Args[0] == "help" {
 		usage(env)
 		if len(env.Args) == 0 {
