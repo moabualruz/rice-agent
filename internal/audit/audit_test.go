@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -167,6 +168,15 @@ func (f *fixture) run(t *testing.T, args ...string) (int, string, string) {
 		Getenv: func(k string) string { return f.vars[k] }}
 	code := run(env)
 	return code, out.String(), errb.String()
+}
+
+func (f *fixture) text(t *testing.T, args ...string) string {
+	t.Helper()
+	code, out, errs := f.run(t, append([]string{"--transcripts", f.projects}, args...)...)
+	if code != cli.ExitOK {
+		t.Fatalf("exit %d, stderr: %s", code, errs)
+	}
+	return out
 }
 
 func (f *fixture) report(t *testing.T, args ...string) report {
@@ -470,6 +480,40 @@ func TestMaxFilesKeepsMainSessionsFirst(t *testing.T) {
 	eq(t, "not read", r.Transcripts.NotRead, 3)
 	eq(t, "bao logins (session A only)", r.OpenBao.Logins, 2)
 	eq(t, "merges (session A only)", r.PR.Merges, 1)
+}
+
+// A tool is not unused because its transcript was not read: the report says how many are missing.
+func TestUnusedSaysWhatWasNotRead(t *testing.T) {
+	f := setup(t, nil)
+	r := f.report(t)
+	eq(t, "60-day transcripts not read", r.Hygiene.NotRead60d, 0)
+	if out := f.text(t); strings.Contains(out, "transcripts not read") {
+		t.Errorf("a complete report speaks of missing transcripts\n%s", out)
+	}
+
+	r = f.report(t, "--max-files", "1")
+	if r.Hygiene.NotRead60d == 0 {
+		t.Error("the report does not say that 60-day transcripts were not read")
+	}
+	out := f.text(t, "--max-files", "1")
+	for _, label := range []string{"unused in window", "unused in 60 days"} {
+		if !regexp.MustCompile(label + ` +not certain, [0-9]+ transcripts not read: `).MatchString(out) {
+			t.Errorf("%q does not say that transcripts are missing\n%s", label, out)
+		}
+	}
+}
+
+func TestAFailedHermesExportCountsAsUnreadable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "hermes")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := hermesLookPath
+	hermesLookPath = func(string) (string, error) { return path, nil }
+	t.Cleanup(func() { hermesLookPath = old })
+	quiet := func(string, ...any) {}
+	info, _ := collectHermes(newCollector(nil, nil, quiet), time.Time{}, 0, quiet)
+	eq(t, "unreadable", info.Unreadable, 1)
 }
 
 func TestNoToolsStillReportsTranscriptMetrics(t *testing.T) {
