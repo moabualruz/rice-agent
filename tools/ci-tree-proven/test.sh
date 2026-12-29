@@ -124,6 +124,10 @@ for state in failure cancelled neutral timed_out; do native native completed "$s
 native native in_progress null; answer false "the named job still runs" "left out"
 native "native (a)" completed skipped; answer false "a skipped job with a longer name" "left out"
 change jobs ".jobs[0].conclusion = \"skipped\"" "left out" "another skipped job"
+args=(--may-skip other --may-skip native)
+native native completed skipped; answer true "the second named job was skipped" "passed ci.yml"
+native third completed skipped; answer false "a third job was skipped" "left out"
+native other,native completed skipped; answer false "both names in one job" "left out"
 args=()
 native native completed skipped; answer false "the job was skipped without the option" "left out"
 
@@ -147,6 +151,7 @@ usage --workflow
 usage --workflow ci.yml --proof ci/x --may-skip
 usage --workflow ci.yml --proof ci/x --may-skip ""
 usage --workflow ci.yml --proof ci/x --may-skip ci
+usage --workflow ci.yml --proof ci/x --may-skip other --may-skip ci
 usage --workflow ci.yml --proof ci/x --branch ""
 usage --no-such-option
 if grep -q '^Usage: ci-tree-proven ' <<<"$("$BASH" "$entry" --help)"; then pass "--help"; else fail "--help"; fi
