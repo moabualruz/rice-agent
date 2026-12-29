@@ -1,0 +1,173 @@
+#!/usr/bin/env bash
+# check-forbidden: keep listed strings and private addresses out of a repository.
+#
+# Canonical home: rice-agent tools/check-forbidden. Repositories vendor this file unchanged and keep
+# their own rules in their own files; nothing here depends on the file name or location.
+#
+# A list that is missing, empty or broken, or a tracked file that cannot be read, is never
+# "clean": the check ends with exit 3.
+set -euo pipefail
+
+PROG="${0##*/}"
+LIMIT=100
+TAB=$'\t'
+export LC_ALL=C
+
+usage() {
+  cat <<EOF
+Usage: $PROG (--strings FILE | --rules FILE)... [--allow FILE] [--exclude PATHSPEC]... [--limit N]
+
+Fail when a tracked text file of a Git repository contains something that is on a list. Looks at
+the whole repository from any subdirectory, at the files as they are in the working tree. Files
+that Git treats as binary are skipped, and so are the lists themselves.
+
+Lists (at least one; each option can repeat):
+  --strings FILE      fixed strings, one per line, upper and lower case differ
+  --rules FILE        "label<TAB>extended regular expression", upper and lower case are the same
+  In every list, empty lines and lines that begin with # do not count.
+
+Options:
+  --allow FILE        "path<TAB>whole line": this exact line in this file is no finding.
+                      An entry that is not needed any more is a finding itself.
+  --exclude PATHSPEC  leave these paths out, for example a vendored folder; repeat for more
+  --limit N           print at most N findings (default 100; 0 prints all); the total is always reported
+  -h, --help          print this help and exit
+
+Output:
+  Findings ("forbidden: path:line: label", never the text that was found, because it may be
+  private), the summary and every error go to stderr. For --strings the label is the name of the
+  list and the line in it. The clean message goes to stdout and says how many rules were used.
+
+Exit codes:
+  0  nothing on the lists was found
+  1  something was found, or an --allow entry is not needed
+  2  usage error
+  3  git or awk is missing, a list is missing, empty or broken, or a file could not be read, so nothing is known
+
+Example:
+  $PROG --strings scripts/forbidden-patterns.txt --rules scripts/private-rules.txt --exclude vendor
+EOF
+}
+
+usage_error() {
+  printf "forbidden: %s\nRun '%s --help' for usage.\n" "$1" "$PROG" >&2
+  exit 2
+}
+unknown() {
+  printf 'forbidden: %s, nothing is known\n' "$1" >&2
+  exit 3
+}
+
+kinds=()
+lists=()
+excludes=()
+allow=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h | --help) usage; exit 0 ;;
+    --strings | --rules | --allow | --exclude | --limit)
+      { [ "$#" -ge 2 ] && [ -n "$2" ]; } || usage_error "$1 needs a value"
+      case "$1" in
+        --strings | --rules) kinds+=("${1#--}"); lists+=("$2") ;;
+        --allow) [ -z "$allow" ] || usage_error "--allow can be given once"; allow="$2" ;;
+        --exclude)
+          case "$2" in :*) usage_error "--exclude needs a plain path or pattern, not '$2'" ;; esac
+          excludes+=(":(top,exclude)$2")
+          ;;
+        --limit) LIMIT="$2" ;;
+      esac
+      shift 2
+      ;;
+    *) usage_error "unknown argument: $1" ;;
+  esac
+done
+case "$LIMIT" in '' | *[!0-9]* | ??????????*) usage_error "--limit must be a number from 0 to 999999999" ;; esac
+[ "${#lists[@]}" -gt 0 ] || usage_error "no list given; name one with --strings or --rules"
+
+command -v git >/dev/null 2>&1 || unknown "git is not installed"
+command -v awk >/dev/null 2>&1 || unknown "awk is not installed"
+{ top="$(git rev-parse --show-toplevel)" && [ -n "$top" ]; } || unknown "this is not a Git working tree"
+top="$(cd "$top" && pwd -P)" || unknown "the repository cannot be entered"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/check-forbidden.XXXXXX")" || unknown "no temporary directory"
+trap 'rm -rf "$tmp"' EXIT
+
+# take FILE COPY: copy the entries of a list as "line number<TAB>entry", and leave the list itself out of the search.
+take() {
+  local dir path
+  [ -f "$1" ] || unknown "the list $1 is missing"
+  awk '{ sub(/\r$/, "") } /^[ \t]*$/ || /^#/ { next } { print NR "\t" $0 }' <"$1" >"$2" 2>/dev/null || unknown "the list $1 cannot be read"
+  [ -s "$2" ] || unknown "the list $1 is empty"
+  dir="$(cd "$(dirname "$1")" && pwd -P)" || unknown "the list $1 cannot be found"
+  path="$dir/${1##*/}"
+  case "$path" in "$top"/*) excludes+=(":(top,exclude,literal)${path#"$top"/}") ;; esac
+}
+i=0
+while [ "$i" -lt "${#lists[@]}" ]; do take "${lists[$i]}" "$tmp/list.$i"; i=$((i + 1)); done
+: >"$tmp/allow"
+: >"$tmp/used"
+[ -z "$allow" ] || take "$allow" "$tmp/allow"
+while IFS= read -r entry; do
+  line="${entry%%"$TAB"*}"
+  entry="${entry#*"$TAB"}"
+  case "$entry" in ?*"$TAB"?*) ;; *) unknown "line $line of ${allow##*/} is not \"path<TAB>whole line\"" ;; esac
+done <"$tmp/allow"
+cut -f2- <"$tmp/allow" >"$tmp/allowed"
+cd "$top"
+
+git ls-files -- ':(top)' ${excludes[@]+"${excludes[@]}"} >"$tmp/tracked" || unknown "git cannot list the files"
+[ -s "$tmp/tracked" ] || unknown "no tracked file to look at"
+
+found=0
+report() {
+  found=$((found + 1))
+  if [ "$LIMIT" -eq 0 ] || [ "$found" -le "$LIMIT" ]; then printf 'forbidden: %s\n' "$1" >&2; fi
+}
+
+# search LABEL ARGS...: one rule. Git says "nothing found" even when it could not read a file, so any message of Git counts.
+search() {
+  local label="$1" rc=0 path line text
+  shift
+  git --no-pager grep --no-color --no-column -nIz "$@" -- ':(top)' ${excludes[@]+"${excludes[@]}"} >"$tmp/hits" 2>"$tmp/errors" || rc=$?
+  [ "$rc" -le 1 ] || unknown "the rule $label cannot be used"
+  [ ! -s "$tmp/errors" ] || unknown "a tracked file cannot be read"
+  while IFS= read -r -d '' path && IFS= read -r -d '' line && { IFS= read -r text || [ -n "$text" ]; }; do
+    if [ -s "$tmp/allowed" ]; then
+      printf '%s\t%s\n' "$path" "${text%$'\r'}" >"$tmp/one"
+      if grep -qxF -f "$tmp/one" "$tmp/allowed"; then cat "$tmp/one" >>"$tmp/used"; continue; fi
+    fi
+    report "${path//$'\n'/?}:$line: $label"
+  done <"$tmp/hits"
+}
+
+rules=0
+i=0
+while [ "$i" -lt "${#lists[@]}" ]; do
+  name="${lists[$i]##*/}"
+  while IFS= read -r entry; do
+    at="$name line ${entry%%"$TAB"*}"
+    entry="${entry#*"$TAB"}"
+    rules=$((rules + 1))
+    if [ "${kinds[$i]}" = strings ]; then
+      search "$at" -F -e "$entry"
+    else
+      case "$entry" in ?*"$TAB"?*) ;; *) unknown "$at is not \"label<TAB>expression\"" ;; esac
+      search "${entry%%"$TAB"*}" -iE -e "${entry#*"$TAB"}"
+    fi
+  done <"$tmp/list.$i"
+  i=$((i + 1))
+done
+
+while IFS= read -r entry; do
+  line="${entry%%"$TAB"*}"
+  printf '%s\n' "${entry#*"$TAB"}" >"$tmp/one"
+  grep -qxF -f "$tmp/one" "$tmp/used" || report "${allow##*/} line $line is not needed any more"
+done <"$tmp/allow"
+
+if [ "$found" -gt 0 ]; then
+  if [ "$LIMIT" -gt 0 ] && [ "$found" -gt "$LIMIT" ]; then
+    printf 'forbidden: %s more not shown; raise --limit\n' "$((found - LIMIT))" >&2
+  fi
+  printf 'forbidden: %s finding(s), %s rules\n' "$found" "$rules" >&2
+  exit 1
+fi
+printf 'forbidden: clean, %s rules\n' "$rules"
