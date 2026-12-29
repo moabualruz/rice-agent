@@ -1,0 +1,45 @@
+{
+  "schema": "tool/v1",
+  "name": "rust-audit",
+  "summary": "Use when CI asks for known vulnerabilities in Cargo.lock.",
+  "intents": [
+    "rust audit in ci",
+    "known vulnerabilities of a Cargo.lock",
+    "scan Rust dependencies with osv-scanner"
+  ],
+  "kind": "script",
+  "scope": "global",
+  "entry": "rust-audit",
+  "language": "bash",
+  "side_effects": "remote-read",
+  "exit_codes": {
+    "0": "every audit finished, also with findings",
+    "1": "an audit says nothing about the packages",
+    "2": "usage error"
+  },
+  "platforms": [
+    "darwin-arm64",
+    "linux-amd64"
+  ],
+  "requires": [
+    "osv-scanner >= 2",
+    "jq >= 1.7"
+  ],
+  "test": "bash test.sh",
+  "status": "active",
+  "distinct_from": [
+    {
+      "tool": "npm-audit",
+      "reason": "checks Cargo.lock with osv-scanner instead of package-lock.json with npm"
+    },
+    {
+      "tool": "check-ci-tool-pins",
+      "reason": "reports vulnerable crates while check-ci-tool-pins verifies scanner downloads"
+    }
+  ],
+  "origin": {
+    "date": "2026-12-29",
+    "builder": "maintainer",
+    "task": "Cargo.lock vulnerability reports"
+  }
+}
