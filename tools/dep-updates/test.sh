@@ -79,7 +79,7 @@ printf 'example.com/a v1.0.0 h1:%s=\n' "$(printf 'B%.0s' $(seq 1 43))" > go.sum
 echo code > main.go
 mkdir client lib
 echo '{"name":"client","dependencies":{"shared":"1.0.0"}}' > client/package.json
-echo '{"name":"lib","scripts":{"identity":"node identity.js"},"dependencies":{"shared":"1.0.0"},"devDependencies":{"lint":"2.0.0"}}' > lib/package.json
+echo '{"name":"lib","scripts":{"identity":"node identity.js"},"dependencies":{"shared":"1.0.0"},"devDependencies":{"lint":"2.0.0","@biomejs/biome":"2.5.1"}}' > lib/package.json
 mkdir -p vendor/x; echo '{"name":"x","dependencies":{"a":"1.0.0"}}' > vendor/x/package.json
 git add -A; git commit -qm base
 cat > "$REPORT" <<'J'
@@ -134,13 +134,16 @@ cat > "$tmp/identity.json" <<'J'
     {"depType":"dependencies","depName":"shared","currentValue":"1.0.0","updates":[{"updateType":"patch","newValue":"1.0.1","newVersion":"1.0.1"}]}]},
   {"packageFile":"lib/package.json","deps":[
     {"depType":"dependencies","depName":"shared","currentValue":"1.0.0","updates":[{"updateType":"patch","newValue":"1.0.1","newVersion":"1.0.1"}]},
-    {"depType":"devDependencies","depName":"lint","currentValue":"2.0.0","updates":[{"updateType":"patch","newValue":"2.0.1","newVersion":"2.0.1"}]}]}
+    {"depType":"devDependencies","depName":"lint","currentValue":"2.0.0","updates":[{"updateType":"patch","newValue":"2.0.1","newVersion":"2.0.1"}]},
+    {"depType":"devDependencies","depName":"@biomejs/biome","currentValue":"2.5.1","updates":[{"updateType":"minor","newValue":"2.6.0","newVersion":"2.6.0"}]}]}
 ]}}}}
 J
 "$tool" resolve --report "$tmp/identity.json" --out "$tmp/identity"
 check 'identity keeps its dependency' 1.0.0 "$(jq -r .dependencies.shared lib/package.json)"
 check 'same name stays elsewhere' 1.0.0 "$(jq -r .dependencies.shared client/package.json)"
 check 'identity allows a devDependency' 2.0.1 "$(jq -r .devDependencies.lint lib/package.json)"
+check 'a minor version of the formatter waits' 2.5.1 "$(jq -r '.devDependencies["@biomejs/biome"]' lib/package.json)"
+holds 'and is listed for a decision' '- @biomejs/biome 2.5.1 -> 2.6.0' "$(sed -n '/^### Major/,/^### Left/p' "$tmp/identity/summary.md")"
 holds 'identity explains the omission' $'### Left out\n\n- shared 1.0.0 -> 1.0.1: part of the identity of lib/package.json, change it on its own' "$(cat "$tmp/identity/summary.md")"
 git reset -q --hard
 

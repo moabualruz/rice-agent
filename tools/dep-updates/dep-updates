@@ -89,8 +89,9 @@ function clean(text) {
   return (own && own !== PUBLIC ? text.replaceAll(own, 'REGISTRY/') : text).replace(new RegExp(`https?://${PRIVATE.source}[^\\s"']*`, 'g'), 'ADDRESS').replace(new RegExp(PRIVATE.source, 'g'), 'ADDRESS');
 }
 
+// A minor version of the formatter writes the sources differently, so it is a change of its own.
 // Below 1.0 a minor version may break. The packages of the Go project never leave 0.x and keep their promises.
-const isMajor = (name, from, type) => type === 'major' || (type === 'minor' && /^[~^=]*v?0\./.test(from ?? '') && !name.startsWith('golang.org/x/'));
+const isMajor = (name, from, type) => type === 'major' || (type === 'minor' && (name === '@biomejs/biome' || (/^[~^=]*v?0\./.test(from ?? '') && !name.startsWith('golang.org/x/'))));
 
 function plan(report) {
   const taken = [], held = new Map(), skipped = [];
