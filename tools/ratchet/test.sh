@@ -52,12 +52,12 @@ trap 'rm -rf "$tmp"' EXIT
     fi
   }
   preserve_concurrent_edits() {
-    local rc=0
+    local ended=0
     rm -f reset
     echo tracked >shared.txt
     echo unrelated >other.txt
-    ( "$@" ) >out 2>err || rc=$?
-    [ "$rc" = 3 ] && [ ! -e reset ] && grep -q unrelated other.txt &&
+    ( "$@" ) >out 2>err || ended=$?
+    [ "$ended" = 3 ] && [ ! -e reset ] && grep -q unrelated other.txt &&
       grep -q tracked shared.txt && grep -q shared.txt err && grep -q other.txt err
   }
   check preserve_concurrent_edits reject crash - - - pass 3
@@ -73,10 +73,10 @@ trap 'rm -rf "$tmp"' EXIT
   }
   check reclaim_reused_pid
   preserve_unknown_owner() {
-    local rc=0
+    local ended=0
     mkdir -p "$LOCK/owner.401.SunOct41215102026"
-    ( ps() { return 1; }; acquire_lock ) 2>err || rc=$?
-    [ "$rc" = 3 ] && [ -d "$LOCK/owner.401.SunOct41215102026" ]
+    ( ps() { return 1; }; acquire_lock ) 2>err || ended=$?
+    [ "$ended" = 3 ] && [ -d "$LOCK/owner.401.SunOct41215102026" ]
   }
   check preserve_unknown_owner
   [ "$failures" = 0 ]
