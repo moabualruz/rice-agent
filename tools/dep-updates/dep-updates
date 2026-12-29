@@ -17,6 +17,7 @@ const usage = `Usage: dep-updates resolve --out DIR [--report FILE]
 
 resolve   look up new versions, write the small ones into package.json, go.mod and their lock files,
           and leave DIR/deps.patch and DIR/summary.md. Major versions are only listed. Needs a clean checkout.
+          Runtime dependencies of packages with an identity script stay unchanged across the repository.
 check     put PATCH into the index of a clean checkout, if it holds new versions in manifests and lock files
           and nothing else. Only small steps upwards; the same version keeps its content. Refuses all the rest.
 
@@ -93,6 +94,13 @@ const isMajor = (name, from, type) => type === 'major' || (type === 'minor' && /
 
 function plan(report) {
   const taken = [], held = new Map(), skipped = [];
+  const identities = new Map();
+  for (const file of git('ls-files', '-z', '--', 'package.json', '*/package.json').split('\0')) {
+    if (!file || isForeign(file) || !lstatSync(file).isFile()) continue;
+    const pkg = JSON.parse(readFileSync(file, 'utf8'));
+    if (typeof pkg.scripts?.identity !== 'string') continue;
+    for (const name of Object.keys(pkg.dependencies ?? {})) identities.set(name, file);
+  }
   for (const repository of Object.values(report.repositories ?? {})) {
     if (repository.problems?.some((p) => p.level >= 50)) throw new Failed('Renovate reports an error');
     for (const [manager, files] of Object.entries(repository.packageFiles ?? {})) for (const file of files) for (const dep of file.deps ?? []) {
@@ -104,6 +112,10 @@ function plan(report) {
       for (const u of updates) if (u.updateType !== 'pin' && isMajor(name, dep.currentValue, u.updateType)) held.set(`${name} ${from} -> ${u.newVersion}`, true);
       const small = updates.filter((u) => u.updateType !== 'pin' && !isMajor(name, dep.currentValue, u.updateType)).at(-1);
       if (!small || (manager === 'npm' && !(NPM_SECTIONS.includes(dep.depType) && isSmallStep(dep.currentValue, small.newValue)))) continue;
+      if (manager === 'npm' && identities.has(name)) {
+        skipped.push(`${name} ${from} -> ${small.newVersion}: part of the identity of ${identities.get(name)}, change it on its own`);
+        continue;
+      }
       taken.push({ manager, file: file.packageFile, section: dep.depType, key: dep.depName, name, from, old: dep.currentValue, value: small.newValue, to: small.newVersion });
     }
   }

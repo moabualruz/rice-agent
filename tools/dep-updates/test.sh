@@ -77,6 +77,9 @@ printf '{"name":"svc","lockfileVersion":3,"packages":{"":{"name":"svc","dependen
 printf 'module example.com/m\n\ngo 1.27.5\n\nrequire (\n\texample.com/a v1.0.0\n\tgolang.org/x/text v0.41.0 // indirect\n)\n\nreplace example.com/r => ./r\n' > go.mod
 printf 'example.com/a v1.0.0 h1:%s=\n' "$(printf 'B%.0s' $(seq 1 43))" > go.sum
 echo code > main.go
+mkdir client lib
+echo '{"name":"client","dependencies":{"shared":"1.0.0"}}' > client/package.json
+echo '{"name":"lib","scripts":{"identity":"node identity.js"},"dependencies":{"shared":"1.0.0"},"devDependencies":{"lint":"2.0.0"}}' > lib/package.json
 mkdir -p vendor/x; echo '{"name":"x","dependencies":{"a":"1.0.0"}}' > vendor/x/package.json
 git add -A; git commit -qm base
 cat > "$REPORT" <<'J'
@@ -124,6 +127,22 @@ text="$(NPM_FAILS=1 "$tool" resolve --out "$tmp/out2" 2>&1 || true)"; git reset 
 holds 'npm fails' 'npm install ended with 1' "$text"
 lacks 'and its text names no address' 100.64 "$text"
 unset NPM_CONFIG_REGISTRY
+
+cat > "$tmp/identity.json" <<'J'
+{"repositories":{"local":{"packageFiles":{"npm":[
+  {"packageFile":"client/package.json","deps":[
+    {"depType":"dependencies","depName":"shared","currentValue":"1.0.0","updates":[{"updateType":"patch","newValue":"1.0.1","newVersion":"1.0.1"}]}]},
+  {"packageFile":"lib/package.json","deps":[
+    {"depType":"dependencies","depName":"shared","currentValue":"1.0.0","updates":[{"updateType":"patch","newValue":"1.0.1","newVersion":"1.0.1"}]},
+    {"depType":"devDependencies","depName":"lint","currentValue":"2.0.0","updates":[{"updateType":"patch","newValue":"2.0.1","newVersion":"2.0.1"}]}]}
+]}}}}
+J
+"$tool" resolve --report "$tmp/identity.json" --out "$tmp/identity"
+check 'identity keeps its dependency' 1.0.0 "$(jq -r .dependencies.shared lib/package.json)"
+check 'same name stays elsewhere' 1.0.0 "$(jq -r .dependencies.shared client/package.json)"
+check 'identity allows a devDependency' 2.0.1 "$(jq -r .devDependencies.lint lib/package.json)"
+holds 'identity explains the omission' $'### Left out\n\n- shared 1.0.0 -> 1.0.1: part of the identity of lib/package.json, change it on its own' "$(cat "$tmp/identity/summary.md")"
+git reset -q --hard
 
 judge() { local got=0 text; text="$("$tool" check "$1" 2>&1)" || got=$?; echo "$got $text"; }
 check 'check accepts it' '0 dep-updates: accepted, 5 files' "$(judge "$patch")"
