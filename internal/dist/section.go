@@ -166,7 +166,7 @@ func runSection(env *cli.Env) int {
 	asJSON := fs.Bool("json", false, "")
 	sub2 := *env
 	sub2.Args = env.Args[1:]
-	pos, code, ok := parseArgs(&sub2, fs, sectionUsage)
+	pos, code, ok := cli.ParseArgs(&sub2, fs, sectionUsage)
 	if !ok {
 		return code
 	}

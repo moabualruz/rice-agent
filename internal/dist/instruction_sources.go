@@ -50,7 +50,7 @@ func runInstructionSourcePlan(env *cli.Env) int {
 	mappingPath := fs.String("mapping", "", "")
 	sub := *env
 	sub.Args = env.Args[1:]
-	pos, code, ok := parseArgs(&sub, fs, instructionSourceUsage)
+	pos, code, ok := cli.ParseArgs(&sub, fs, instructionSourceUsage)
 	if !ok {
 		return code
 	}

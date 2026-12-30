@@ -42,8 +42,9 @@ later gates, which are reported as SKIPPED.
   G5 behavior    the manifest test command exits 0 within 180s
   G6 provenance  origin filled; warns when the entry calls ssh, curl, gh or wget with side_effects read
 
-A <tool> is a name under <root>/tools or a path to a tool directory. --all also fails on any
-Python file tracked in the repository.
+A <tool> is a name under <root>/tools or a path to a tool directory. After --, each argument
+names a tool. A missing tool fails G1. With no tools, check --all still runs the repository
+gate and exits 0 if it passes. Any tracked Python file fails that gate.
 
 Flags:
   --all                check every tool under <root>/tools
@@ -129,16 +130,11 @@ type checker struct {
 func runCheck(env *cli.Env) int {
 	var all, skip bool
 	fset := flag.NewFlagSet("check", flag.ContinueOnError)
-	fset.SetOutput(io.Discard)
 	fset.BoolVar(&all, "all", false, "")
 	fset.BoolVar(&skip, "skip-unavailable", false, "")
-	args, err := parseInterleaved(fset, env.Args)
-	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprint(env.Stdout, checkUsage)
-		return cli.ExitOK
-	}
-	if err != nil {
-		return cli.Usagef(env, "check: %v; run rice-agent check --help", err)
+	args, code, ok := cli.ParseArgs(env, fset, checkUsage)
+	if !ok {
+		return code
 	}
 	if all == (len(args) > 0) {
 		return cli.Usagef(env, "check: name tools or pass --all, not both or neither; run rice-agent check --help")

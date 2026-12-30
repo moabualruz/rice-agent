@@ -13,6 +13,12 @@ The `agent-dry` executable is a temporary one-release alias to the same implemen
 
 ## Use
 
+After `--`, all arguments are positional, including `--help` and `--json`. A failed or short
+write to stdout changes exit 0 to 3. Other exit codes stay the same.
+
+`install --uninstall` skips missing and foreign links. If removing an owned link fails, the
+command keeps it in the receipt for retry, lists it under `skipped` in the result and exits 3.
+
 ```sh
 rice-agent find watch pr checks        # look up before acting
 rice-agent show pr-flow                # flags, side effects, test command

@@ -49,7 +49,8 @@ Options:
   --debug           print one stderr line on what semantic recall did
 
 Exit codes: 0 a result cleared the threshold or semantic recall agreed, 1 none did (the miss is
-logged; hints alone do not count), 2 usage error, 3 unreadable index or rice-agent root.
+logged; hints alone do not count), 2 usage error, 3 unreadable index or root, or a result
+could not be written to stdout.
 Example: rice-agent find scan for em dash
 `
 
@@ -139,16 +140,12 @@ const missDiagnostic = "rice-agent: find: no match (exit 1 is a negative result,
 func runFind(env *cli.Env) int {
 	var words []string
 	asJSON, debug, project, limit := false, false, "", DefaultLimit
-	args := env.Args
+	args, tail := cli.SplitArgs(env.Args)
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if isHelp(a) {
 			fmt.Fprint(env.Stdout, findUsage)
 			return cli.ExitOK
-		}
-		if a == "--" {
-			words = append(words, args[i+1:]...)
-			break
 		}
 		if a == "--json" {
 			asJSON = true
@@ -179,6 +176,7 @@ func runFind(env *cli.Env) int {
 		}
 		words = append(words, a)
 	}
+	words = append(words, tail...)
 	query := strings.TrimSpace(strings.Join(words, " "))
 	if query == "" {
 		return cli.Usagef(env, "find: give intent words, for example: rice-agent find scan for em dash")
@@ -329,7 +327,7 @@ func (ix *Index) warn(w io.Writer) {
 func runShow(env *cli.Env) int {
 	var names []string
 	project := ""
-	args := env.Args
+	args, tail := cli.SplitArgs(env.Args)
 	for i := 0; i < len(args); i++ {
 		a := args[i]
 		if isHelp(a) {
@@ -347,6 +345,7 @@ func runShow(env *cli.Env) int {
 		}
 		names = append(names, a)
 	}
+	names = append(names, tail...)
 	if len(names) != 1 {
 		return cli.Usagef(env, "show: give exactly one name, for example: rice-agent show check-no-dashes")
 	}
@@ -508,7 +507,8 @@ func toolHelp(entry, dir string, max int) string {
 
 func runIndex(env *cli.Env) int {
 	rebuild, semantic := false, false
-	for _, a := range env.Args {
+	args, tail := cli.SplitArgs(env.Args)
+	for _, a := range args {
 		switch {
 		case isHelp(a):
 			fmt.Fprint(env.Stdout, indexUsage)
@@ -520,6 +520,9 @@ func runIndex(env *cli.Env) int {
 		default:
 			return cli.Usagef(env, "index: unexpected argument %s; see rice-agent index --help", a)
 		}
+	}
+	if len(tail) > 0 {
+		return cli.Usagef(env, "index: unexpected argument %s; see rice-agent index --help", tail[0])
 	}
 	ix, err := load(env.Getenv, Options{NoProject: true}, rebuild)
 	if err != nil {
@@ -618,13 +621,15 @@ var guideDocs = struct {
 }{docs.Guide, docs.Topic, docs.Topics}
 
 func runGuide(env *cli.Env) int {
-	args := env.Args
+	args, tail := cli.SplitArgs(env.Args)
 	switch {
-	case len(args) == 0:
+	case len(args)+len(tail) == 0:
 		fmt.Fprint(env.Stdout, guideDocs.guide)
 		return cli.ExitOK
-	case len(args) > 1:
+	case len(args)+len(tail) > 1:
 		return cli.Usagef(env, "guide: give at most one topic; see rice-agent guide --list")
+	case len(tail) == 1:
+		args = tail
 	case isHelp(args[0]):
 		fmt.Fprint(env.Stdout, guideUsage)
 		return cli.ExitOK

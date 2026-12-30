@@ -12,8 +12,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"flag"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -39,37 +37,6 @@ const (
 )
 
 func hasDash(s string) bool { return strings.Contains(s, emDash) || strings.Contains(s, enDash) }
-
-// parseArgs parses flags that may appear anywhere among positional arguments. Everything after a
-// bare "--" is positional. ok is false when the caller should return code (help or usage error).
-func parseArgs(env *cli.Env, fs *flag.FlagSet, usage string) (pos []string, code int, ok bool) {
-	fs.SetOutput(io.Discard)
-	fs.Usage = func() {}
-	args := env.Args
-	var tail []string
-	for i, a := range args {
-		if a == "--" {
-			args, tail = args[:i], args[i+1:]
-			break
-		}
-	}
-	for {
-		if err := fs.Parse(args); err != nil {
-			if errors.Is(err, flag.ErrHelp) {
-				fmt.Fprint(env.Stdout, usage)
-				return nil, cli.ExitOK, false
-			}
-			return nil, cli.Usagef(env, "%s: %v; run rice-agent %s --help", fs.Name(), err, fs.Name()), false
-		}
-		rest := fs.Args()
-		if len(rest) == 0 {
-			break
-		}
-		pos = append(pos, rest[0])
-		args = rest[1:]
-	}
-	return append(pos, tail...), cli.ExitOK, true
-}
 
 // stringList is a repeatable string flag.
 type stringList []string

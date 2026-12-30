@@ -13,12 +13,16 @@ var Version = "dev"
 
 func init() {
 	cli.Register(cli.Command{Name: "version", Summary: "print the build version", Run: func(env *cli.Env) int {
-		if len(env.Args) > 0 {
-			if env.Args[0] == "--help" || env.Args[0] == "-h" {
+		args, tail := cli.SplitArgs(env.Args)
+		if len(args) > 0 {
+			if args[0] == "--help" || args[0] == "-h" {
 				fmt.Fprintln(env.Stdout, "Usage: rice-agent version\n\nPrints the build version.")
 				return cli.ExitOK
 			}
-			return cli.Usagef(env, "version: unexpected argument %q", env.Args[0])
+			return cli.Usagef(env, "version: unexpected argument %q", args[0])
+		}
+		if len(tail) > 0 {
+			return cli.Usagef(env, "version: unexpected argument %q", tail[0])
 		}
 		fmt.Fprintln(env.Stdout, Version)
 		return cli.ExitOK

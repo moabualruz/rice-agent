@@ -387,3 +387,21 @@ func TestCheckPromotedToolKeepsUsageCode(t *testing.T) {
 		t.Fatalf("promoted tool with usage code 64: G3 %+v\n%s", l, out)
 	}
 }
+
+func TestCheckPositionalTail(t *testing.T) {
+	isolate(t, fixtureRoot)
+	useIndex(t, nil)
+	for _, name := range []string{"--help", "--json"} {
+		code, out, _ := run(t, "check", "--", "missing-tool", name)
+		if code != 1 {
+			t.Errorf("check -- missing-tool %s: exit %d, want 1", name, code)
+			continue
+		}
+		results := parseCheck(t, out)
+		for _, target := range []string{"missing-tool", name} {
+			if !strings.Contains(results[target+"/G1"].reason, "no tool directory") {
+				t.Errorf("missing G1 failure for %s: %s", target, out)
+			}
+		}
+	}
+}

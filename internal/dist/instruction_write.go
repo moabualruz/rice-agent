@@ -61,7 +61,7 @@ func runInstructionWrite(env *cli.Env) int {
 	planPath := fs.String("plan", "", "")
 	sub := *env
 	sub.Args = env.Args[1:]
-	pos, code, ok := parseArgs(&sub, fs, instructionWriteUsage)
+	pos, code, ok := cli.ParseArgs(&sub, fs, instructionWriteUsage)
 	if !ok {
 		return code
 	}
