@@ -485,3 +485,67 @@ func TestInstallRefusesNonExecutableMain(t *testing.T) {
 		t.Error("receipt changed")
 	}
 }
+
+func TestUninstallRetainsFailedLink(t *testing.T) {
+	f := newInstallFixture(t)
+	if code, _, stderr := run(t, f.vars, "install"); code != 0 {
+		t.Fatalf("install: %d %s", code, stderr)
+	}
+	saved := installLinkRemove
+	t.Cleanup(func() { installLinkRemove = saved })
+	path := filepath.Join(f.prefix, "agent-dry")
+	installLinkRemove = func(p string) error {
+		if p == path {
+			return os.ErrPermission
+		}
+		return saved(p)
+	}
+	code, out, _ := run(t, f.vars, "install", "--uninstall")
+	var result uninstallResult
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Skipped) != 1 || result.Skipped[0].Path != path || len(result.Removed) != len(wantNames())-1 {
+		t.Fatalf("unexpected result: %+v", result)
+	}
+	r := decodeReceipt(t, readFile(t, filepath.Join(f.state, ReceiptFile)))
+	if len(r.Links) != 1 || r.Links[0].Path != path || !exists(path) {
+		t.Fatalf("expected only the failed link for retry: %+v", r.Links)
+	}
+	if code != 3 {
+		t.Errorf("partial uninstall: exit %d, want 3", code)
+	}
+	installLinkRemove = saved
+	if code, _, stderr := run(t, f.vars, "install", "--uninstall"); code != 0 || exists(path) {
+		t.Fatalf("retry: %d %s", code, stderr)
+	}
+}
+
+func TestUninstallLinkGoneDuringRemoval(t *testing.T) {
+	f := newInstallFixture(t)
+	if code, _, stderr := run(t, f.vars, "install"); code != 0 {
+		t.Fatalf("install: %d %s", code, stderr)
+	}
+	saved := installLinkRemove
+	t.Cleanup(func() { installLinkRemove = saved })
+	path := filepath.Join(f.prefix, "agent-dry")
+	installLinkRemove = func(p string) error {
+		if p == path {
+			if err := os.Remove(p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return saved(p)
+	}
+	code, out, _ := run(t, f.vars, "install", "--uninstall")
+	var result uninstallResult
+	if err := json.Unmarshal([]byte(out), &result); err != nil {
+		t.Fatal(err)
+	}
+	if code != 0 || exists(filepath.Join(f.state, ReceiptFile)) {
+		t.Errorf("missing link: exit %d, want 0 and no receipt", code)
+	}
+	if len(result.Skipped) != 1 || result.Skipped[0].Path != path {
+		t.Errorf("expected missing link in skipped: %+v", result)
+	}
+}

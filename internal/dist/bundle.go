@@ -60,7 +60,7 @@ func runBundle(env *cli.Env) int {
 	goos := fs.String("goos", "linux", "")
 	goarch := fs.String("goarch", "amd64", "")
 	out := fs.String("out", "", "")
-	pos, code, ok := parseArgs(env, fs, bundleUsage)
+	pos, code, ok := cli.ParseArgs(env, fs, bundleUsage)
 	if !ok {
 		return code
 	}

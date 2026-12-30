@@ -5,7 +5,6 @@ package gates
 import (
 	"context"
 	"errors"
-	"flag"
 	"os"
 	"os/exec"
 	"strings"
@@ -64,22 +63,6 @@ type stringList []string
 
 func (s *stringList) String() string     { return strings.Join(*s, ",") }
 func (s *stringList) Set(v string) error { *s = append(*s, v); return nil }
-
-// parseInterleaved parses flags that may appear before or after positional arguments.
-func parseInterleaved(fs *flag.FlagSet, args []string) ([]string, error) {
-	var pos []string
-	for {
-		if err := fs.Parse(args); err != nil {
-			return nil, err
-		}
-		rest := fs.Args()
-		if len(rest) == 0 {
-			return pos, nil
-		}
-		pos = append(pos, rest[0])
-		args = rest[1:]
-	}
-}
 
 // Glyphs the repository rejects, built from bytes so this source never contains them.
 var (

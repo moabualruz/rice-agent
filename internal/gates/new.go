@@ -7,7 +7,6 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -200,7 +199,6 @@ func parseNew(env *cli.Env) (*newOpts, int) {
 	o := &newOpts{}
 	var intents, distinct, reasons stringList
 	fs := flag.NewFlagSet("new", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
 	fs.StringVar(&o.kind, "kind", "", "")
 	fs.StringVar(&o.scope, "scope", "", "")
 	fs.StringVar(&o.task, "task", "", "")
@@ -213,13 +211,9 @@ func parseNew(env *cli.Env) (*newOpts, int) {
 	fs.Var(&reasons, "reason", "")
 	fs.BoolVar(&o.dryRun, "dry-run", false, "")
 	fs.BoolVar(&o.noAdvisory, "no-advisory", false, "")
-	pos, err := parseInterleaved(fs, env.Args)
-	if errors.Is(err, flag.ErrHelp) {
-		fmt.Fprint(env.Stdout, newUsage)
-		return nil, cli.ExitOK
-	}
-	if err != nil {
-		return nil, cli.Usagef(env, "new: %v; run rice-agent new --help", err)
+	pos, code, ok := cli.ParseArgs(env, fs, newUsage)
+	if !ok {
+		return nil, code
 	}
 	if len(pos) != 1 {
 		return nil, cli.Usagef(env, "new: want exactly one <name>, got %d; run rice-agent new --help", len(pos))

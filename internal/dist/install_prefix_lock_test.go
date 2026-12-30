@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moabualruz/rice-agent/internal/cli"
 	"github.com/moabualruz/rice-agent/internal/fslock"
 )
 
@@ -72,7 +73,11 @@ func TestPrefixMigrationAndUninstallHoldAllLocksThroughTransaction(t *testing.T)
 					args = append(args, "--uninstall")
 				}
 				code, _, stderr := run(t, f.vars, args...)
-				if !checked || (result == "commit" && code != 0) || (result == "rollback" && (code == 0 || !strings.Contains(stderr, "injected receipt failure"))) {
+				wantCode := 0
+				if action == "uninstall" {
+					wantCode = cli.ExitEnv // the retained link
+				}
+				if !checked || (result == "commit" && code != wantCode) || (result == "rollback" && (code == 0 || !strings.Contains(stderr, "injected receipt failure"))) {
 					t.Fatalf("transaction result: checked=%v code=%d stderr=%s", checked, code, stderr)
 				}
 				if result == "rollback" {

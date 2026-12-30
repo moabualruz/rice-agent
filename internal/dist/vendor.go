@@ -106,7 +106,7 @@ func runVendor(env *cli.Env) int {
 	as := fs.String("as", "", "")
 	dryRun := fs.Bool("dry-run", false, "")
 	check := fs.String("check", "", "")
-	pos, code, ok := parseArgs(env, fs, vendorUsage)
+	pos, code, ok := cli.ParseArgs(env, fs, vendorUsage)
 	if !ok {
 		return code
 	}

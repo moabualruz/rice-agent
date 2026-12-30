@@ -27,12 +27,14 @@ PATH, is a collision: every collision is reported and nothing changes.
 
 Options:
   --dry-run        print the plan (or the remote plan) and change nothing
-  --uninstall      remove only links recorded in the receipt that still point into the root
+  --uninstall      remove owned links listed in the receipt. Missing and foreign links are skipped.
+                   If removal fails, keep the link in the receipt for retry, report it in the
+                   skipped list and exit 3.
   --prefix <dir>   link directory (default ~/.local/bin)
   --remote <host>  build a linux-amd64 bundle and install it on hosts.<host> from the config;
                    the remote login shell only parses "bash -s"; the remote exit status is returned
 
-Exit codes: 0 installed or nothing to do, 1 collision, 2 usage, 3 environment (no root, bad
+Exit codes: 0 completed or nothing to do, 1 collision, 2 usage, 3 environment (no root, bad
 manifest, missing entry, unknown host), remote: the remote command's status (255 is ssh failure).
 
 Example: rice-agent install --dry-run
@@ -245,7 +247,7 @@ func runInstall(env *cli.Env) int {
 	uninstall := fs.Bool("uninstall", false, "")
 	prefix := fs.String("prefix", "", "")
 	remote := fs.String("remote", "", "")
-	pos, code, ok := parseArgs(env, fs, installUsage)
+	pos, code, ok := cli.ParseArgs(env, fs, installUsage)
 	if !ok {
 		return code
 	}
@@ -646,7 +648,9 @@ func uninstallLinks(env *cli.Env, dryRun bool, prefix string) (code int) {
 			if err := installLinkRemove(link.Path); err != nil {
 				link.Action, link.Reason = "skipped", err.Error()
 				res.Skipped = append(res.Skipped, link)
-				keep = append(keep, link)
+				if !errors.Is(err, fs.ErrNotExist) {
+					keep = append(keep, link)
+				}
 				continue
 			}
 			removed = append(removed, link)
@@ -670,6 +674,9 @@ func uninstallLinks(env *cli.Env, dryRun bool, prefix string) (code int) {
 	}
 	if err := writeJSON(env.Stdout, res); err != nil {
 		return cli.Envf(env, "install: %v", err)
+	}
+	if len(keep) > 0 {
+		return cli.Envf(env, "install: owned links left for retry with --uninstall: %d", len(keep))
 	}
 	return cli.ExitOK
 }

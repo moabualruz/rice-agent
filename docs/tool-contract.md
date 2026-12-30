@@ -2,6 +2,9 @@
 
 Every rice-agent tool follows this contract. `rice-agent check` enforces it (gates G1 to G6).
 
+`check` fails at G1 for each missing tool. After `--`, every argument names a tool. With no tools,
+`check --all` still runs the repository gate and exits 0 if that gate passes.
+
 ## Layout
 
 ```

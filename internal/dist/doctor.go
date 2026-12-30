@@ -53,7 +53,7 @@ type doctorReport struct {
 func runDoctor(env *cli.Env) int {
 	fs := flag.NewFlagSet("doctor", flag.ContinueOnError)
 	asJSON := fs.Bool("json", false, "")
-	pos, code, ok := parseArgs(env, fs, doctorUsage)
+	pos, code, ok := cli.ParseArgs(env, fs, doctorUsage)
 	if !ok {
 		return code
 	}

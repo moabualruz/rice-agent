@@ -81,23 +81,17 @@ func parseSince(s string) (time.Duration, error) {
 }
 
 func run(env *cli.Env) int {
-	for _, a := range env.Args {
-		if a == "--help" || a == "-h" || a == "-help" {
-			fmt.Fprint(env.Stdout, usageText)
-			return cli.ExitOK
-		}
-	}
 	fs := flag.NewFlagSet("audit", flag.ContinueOnError)
-	fs.SetOutput(io.Discard)
 	since := fs.String("since", "14d", "")
 	dir := fs.String("transcripts", "", "")
 	maxFiles := fs.Int("max-files", defaultMaxFiles, "")
 	asJSON := fs.Bool("json", false, "")
-	if err := fs.Parse(env.Args); err != nil {
-		return cli.Usagef(env, "audit: %v; run rice-agent audit --help", err)
+	pos, code, ok := cli.ParseArgs(env, fs, usageText)
+	if !ok {
+		return code
 	}
-	if fs.NArg() > 0 {
-		return cli.Usagef(env, "audit: unexpected argument %q; run rice-agent audit --help", fs.Arg(0))
+	if len(pos) > 0 {
+		return cli.Usagef(env, "audit: unexpected argument %q; run rice-agent audit --help", pos[0])
 	}
 	window, err := parseSince(*since)
 	if err != nil {

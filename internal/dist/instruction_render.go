@@ -65,7 +65,7 @@ func runInstruction(env *cli.Env) int {
 	catalogExportPath := fs.String("catalog-export", "", "")
 	sub := *env
 	sub.Args = env.Args[1:]
-	pos, code, ok := parseArgs(&sub, fs, instructionUsage)
+	pos, code, ok := cli.ParseArgs(&sub, fs, instructionUsage)
 	if !ok {
 		return code
 	}
@@ -135,7 +135,7 @@ func runInstructionCheck(env *cli.Env) int {
 	catalogExportPath := fs.String("catalog-export", "", "")
 	sub := *env
 	sub.Args = env.Args[1:]
-	pos, code, ok := parseArgs(&sub, fs, instructionUsage)
+	pos, code, ok := cli.ParseArgs(&sub, fs, instructionUsage)
 	if !ok {
 		return code
 	}
