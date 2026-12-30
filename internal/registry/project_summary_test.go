@@ -1,8 +1,11 @@
 package registry
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -28,5 +31,24 @@ func TestLeadingCommentSkipsLinesThatDoNotDescribe(t *testing.T) {
 	}
 	if got := leadingComment(p); got != "" {
 		t.Errorf("a licence alone is no summary: %q", got)
+	}
+}
+
+func TestTargetsAfterAVeryLongLineAreFound(t *testing.T) {
+	root := t.TempDir()
+	for _, name := range []string{"Makefile", "justfile"} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte("a:\n#"+strings.Repeat("x", 70000)+"\nb:\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var made []string
+	for _, d := range makeTargets(root) {
+		made = append(made, d.Name)
+	}
+	if !slices.Equal(made, []string{"a", "b"}) {
+		t.Errorf("make targets %q", made)
+	}
+	if got := parseJustfile(filepath.Join(root, "justfile")); len(got) != 2 {
+		t.Errorf("just recipes %q", slices.Sorted(maps.Keys(got)))
 	}
 }

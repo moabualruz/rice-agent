@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -306,5 +307,40 @@ func TestVendorPermissionDrift(t *testing.T) {
 	}
 	if code, out, _ := run(t, vars, "vendor", "--check", repo); code != 1 || !strings.Contains(out, "outdated script") {
 		t.Fatalf("permission drift: %d %q", code, out)
+	}
+}
+
+func TestCheckVendoredReadsEveryChecksumLine(t *testing.T) {
+	root := fixtureRoot(t)
+	home := tempDir(t)
+	repo := filepath.Join(home, "repo")
+	if err := os.MkdirAll(repo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	vars := vendorVars(root, home)
+	if code, _, errb := run(t, vars, "vendor", "dfx-hello", "--into", repo); code != 0 {
+		t.Fatal(errb)
+	}
+	sums := filepath.Join(repo, ".agent-dry", "SHA256SUMS")
+	good := readFile(t, sums)
+	path := strings.TrimSpace(good[66:])
+	for name, c := range map[string]struct{ raw, want string }{
+		"a bad line after a very long one": {good + strings.Repeat("x", 70000) + "\nbad\n", "line 3 is not sha256sum format"},
+		"another sum for the same path":    {strings.Repeat("1", 64) + "  " + path + "\n" + good, "line 2 repeats " + path},
+	} {
+		if err := os.WriteFile(sums, []byte(c.raw), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		rep, err := CheckVendored(root, repo)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var details []string
+		for _, f := range rep.Findings {
+			details = append(details, f.Detail)
+		}
+		if !slices.Contains(details, c.want) {
+			t.Errorf("%s: findings %q, want %q", name, details, c.want)
+		}
 	}
 }

@@ -433,6 +433,7 @@ func CheckVendored(root, repo string) (*VendorReport, error) {
 		fail(VendorDir+"/"+VendorSums, "", "integrity", "unreadable: "+err.Error())
 	} else {
 		sc := bufio.NewScanner(bytes.NewReader(raw))
+		sc.Buffer(nil, len(raw)+1)
 		for n := 1; sc.Scan(); n++ {
 			line := sc.Text()
 			if line == "" {
@@ -441,6 +442,10 @@ func CheckVendored(root, repo string) (*VendorReport, error) {
 			g := sumLine.FindStringSubmatch(line)
 			if g == nil {
 				fail(VendorDir+"/"+VendorSums, "", "integrity", fmt.Sprintf("line %d is not sha256sum format", n))
+				continue
+			}
+			if _, ok := sums[g[2]]; ok {
+				fail(VendorDir+"/"+VendorSums, "", "integrity", fmt.Sprintf("line %d repeats %s", n, g[2]))
 				continue
 			}
 			sums[g[2]] = g[1]
