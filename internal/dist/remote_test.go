@@ -42,15 +42,16 @@ func newRemoteFixture(t *testing.T) *remoteFixture {
 }
 
 func TestRemoteInstallStreamsBundleAndPreservesExitStatus(t *testing.T) {
-	f := newRemoteFixture(t)
 	shells := []string{""}
 	if _, err := os.Stat("/bin/bash"); err == nil {
 		shells = append(shells, "/bin/bash") // Bash 3.2 on macOS
 	}
-	for i, shell := range shells {
+	for _, shell := range shells {
+		f := newRemoteFixture(t)
+		t.Setenv("STUB_INSTALL_OK", "1")
 		t.Setenv("STUB_BASH", shell)
 		code, out, errb := run(t, f.vars, "install", "--remote", "fixture")
-		if code != 7 || !strings.Contains(errb, "remote fixture exited 7") {
+		if code != 0 || !strings.Contains(errb, "remote: installed") {
 			t.Fatalf("shell %q: code %d out %q err %q", shell, code, out, errb)
 		}
 		if got := readFile(t, f.args); got != "-T\n-o\nBatchMode=yes\n-o\nConnectTimeout=10\nmkh@stub.invalid\nbash -s\n" {
@@ -75,21 +76,83 @@ func TestRemoteInstallStreamsBundleAndPreservesExitStatus(t *testing.T) {
 		if err := json.Unmarshal([]byte(readFile(t, cfg)), &c); err != nil || c.Root != filepath.Join(base, "current") {
 			t.Fatalf("remote config: %q %v", readFile(t, cfg), err)
 		}
-		if i == 0 && !strings.Contains(errb, "wrote "+cfg) {
+		if !strings.Contains(errb, "wrote "+cfg) {
 			t.Fatalf("first run did not report the config write: %s", errb)
 		}
-		if i > 0 && strings.Contains(errb, "wrote "+cfg) {
-			t.Fatal("existing remote config was rewritten")
+		t.Setenv("STUB_INSTALL_OK", "")
+		writeFile(t, filepath.Join(base, current, "sentinel"), "original", 0o644)
+		for _, version := range []string{"v2", current} {
+			writeFile(t, filepath.Join(f.vars["AGENT_DRY_ROOT"], "VERSION"), version, 0o644)
+			code, _, errb := run(t, f.vars, "install", "--remote", "fixture")
+			if code != 7 || !strings.Contains(errb, "remote fixture exited 7") || strings.Contains(errb, "remote: installed") || strings.Contains(errb, "wrote "+cfg) {
+				t.Errorf("failed install %s: %d %s", version, code, errb)
+			}
+			if got, err := os.Readlink(filepath.Join(base, "current")); err != nil || got != current {
+				t.Errorf("after failure of %s: current = %q, want %q (%v)", version, got, current, err)
+			}
+			if got, err := os.ReadFile(filepath.Join(base, current, "sentinel")); err != nil || string(got) != "original" {
+				t.Errorf("after failure of %s: original files lost: %v", version, err)
+			}
 		}
 		if leftovers, _ := filepath.Glob(filepath.Join(base, ".install.*")); len(leftovers) != 0 {
 			t.Fatalf("temporary directories left: %v", leftovers)
 		}
+		code, _, errb = run(t, f.vars, "install", "--remote", "fixture", "--uninstall", "--prefix", "/opt/x y")
+		if code != 7 || readFile(t, filepath.Join(f.remoteHome, "install-args")) != "install --uninstall --prefix /opt/x y\n" {
+			t.Fatalf("remote uninstall: %d %s", code, errb)
+		}
+		t.Setenv("STUB_INSTALL_OK", "1")
+		code, _, errb = run(t, f.vars, "install", "--remote", "fixture")
+		if code != 0 || exists(filepath.Join(base, "current", "sentinel")) || !exists(filepath.Join(base, "current", "bin", "rice-agent")) {
+			t.Fatalf("replacement: %d %s", code, errb)
+		}
 	}
+}
 
-	// Uninstall carries no payload and runs the installed binary's uninstall.
-	code, _, errb := run(t, f.vars, "install", "--remote", "fixture", "--uninstall", "--prefix", "/opt/x y")
-	if code != 7 || readFile(t, filepath.Join(f.remoteHome, "install-args")) != "install --uninstall --prefix /opt/x y\n" {
-		t.Fatalf("remote uninstall: %d %s", code, errb)
+func TestRemoteInstallKeepsWhatItsReceiptNames(t *testing.T) {
+	f := newRemoteFixture(t)
+	t.Setenv("STUB_INSTALL_CUT", "1")
+	code, _, errb := run(t, f.vars, "install", "--remote", "fixture")
+	if code != 7 {
+		t.Fatalf("code %d %s", code, errb)
+	}
+	if !exists(filepath.Join(f.remoteHome, ".local", "share", "agent-dry", "current", "bin", "rice-agent")) {
+		t.Fatalf("the directory the installed links point into was removed: %s", errb)
+	}
+}
+
+func TestRemoteInstallInterruptedReplacement(t *testing.T) {
+	f := newRemoteFixture(t)
+	base := filepath.Join(f.remoteHome, ".local", "share", "agent-dry")
+	writeFile(t, filepath.Join(f.vars["AGENT_DRY_ROOT"], "VERSION"), "v1", 0o644)
+	writeFile(t, filepath.Join(base, "v1", "sentinel"), "original", 0o644)
+	current := filepath.Join(base, "current")
+	if err := os.Mkdir(current, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errb := run(t, f.vars, "install", "--remote", "fixture"); code != 3 || !strings.Contains(errb, "is a directory") {
+		t.Fatalf("directory refusal: %d %s", code, errb)
+	}
+	if !exists(filepath.Join(base, "v1", "sentinel")) {
+		t.Fatal("directory refusal destroyed v1")
+	}
+	if err := os.Remove(current); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("v1", current); err != nil {
+		t.Fatal(err)
+	}
+	stubs := tempDir(t)
+	writeFile(t, filepath.Join(stubs, "mv"), `#!/bin/bash
+/bin/mv "$@" || exit 1
+if [[ "$HOME" == "$STUB_REMOTE_HOME" ]]; then kill -KILL "$PPID"; fi
+`, 0o755)
+	t.Setenv("PATH", stubs+":"+os.Getenv("PATH"))
+	if code, _, errb := run(t, f.vars, "install", "--remote", "fixture"); code != 255 {
+		t.Fatalf("interrupted install: %d %s", code, errb)
+	}
+	if got := readFile(t, filepath.Join(current, "sentinel")); got != "original" {
+		t.Fatalf("interrupted replacement lost original: %q", got)
 	}
 }
 

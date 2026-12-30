@@ -120,7 +120,7 @@ func exists(path string) bool {
 
 // fixtureModule turns a fixture root into a buildable source checkout whose cmd/rice-agent is a
 // tiny stand-in: `version` prints the stamped version; anything else records its arguments in
-// $HOME/install-args and exits 7, so remote tests can see the exit status travel back.
+// $HOME/install-args and defaults to exit 7 to test remote status propagation.
 func fixtureModule(t *testing.T) string {
 	t.Helper()
 	root := fixtureRoot(t)
@@ -148,7 +148,16 @@ func main() {
 		os.Exit(3)
 	}
 	fmt.Println("fixture rice-agent", commands.Version, line)
-	os.Exit(7)
+	if os.Getenv("STUB_INSTALL_CUT") != "" { // the installer committed, then its report could not be written
+		exe, _ := os.Executable()
+		state := filepath.Join(os.Getenv("HOME"), ".local", "state", "agent-dry")
+		_ = os.MkdirAll(state, 0o755)
+		_ = os.WriteFile(filepath.Join(state, "install-receipt.json"), []byte("{\n  \"root\": \""+filepath.Dir(filepath.Dir(exe))+"\"\n}\n"), 0o644)
+		os.Exit(7)
+	}
+	if os.Getenv("STUB_INSTALL_OK") == "" {
+		os.Exit(7)
+	}
 }
 `, 0o644)
 	return root

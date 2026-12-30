@@ -323,7 +323,11 @@ expect_in "--skip-ci-check says so" err "CI not checked (--skip-ci-check)"
 
 make_clone "$tmp/clone-pc" "$A"
 make_clone "$HOME/workspace/agent-dry" "$C"
-expect_exit "dry run exits 0" 0 deploy v9.9.9 --dry-run
+mkdir -p "$HOME/.config/agent-dry"
+cp "$tmp/config.json" "$HOME/.config/agent-dry/config.json"
+unset AGENT_DRY_CONFIG
+expect_exit "dry run with default config exits 0" 0 deploy v9.9.9 --dry-run
+export AGENT_DRY_CONFIG="$tmp/config.json"
 expect_in "dry run says nothing is contacted" out "no configured host is contacted"
 expect_in "dry run prints the clean export" out "+ git -C $dev archive $B | tar -x -C $tmp/t/rice-agent-deploy.XXXXXX/root"
 expect_in "dry run prints the VERSION file" out "+ printf '%s\n' v9.9.9 > $tmp/t/rice-agent-deploy.XXXXXX/root/VERSION"
@@ -337,6 +341,8 @@ expect_in "dry run prints the local verification" out "+ rice-agent version"
 expect_in "dry run notes the skipped host" out "bare: skipped: no hosts.bare.install"
 expect_line "dry run summary: local planned" out '^  planned +local +local '
 expect_line "dry run summary: hz planned" out '^  planned +hz +bundle '
+expect_line "dry run summary: pc planned" out '^  planned +pc +clone '
+expect_line "dry run summary: dflt planned" out '^  planned +dflt +clone '
 expect_line "dry run summary: bare skipped" out '^  skipped +bare +skip '
 log
 expect_no_line "dry run builds nothing" log '^go '

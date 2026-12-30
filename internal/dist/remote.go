@@ -58,10 +58,10 @@ func runRemote(env *cli.Env, host string, dryRun, uninstall bool, prefix string)
 	if dryRun {
 		steps := []string{"build a " + remoteTarget.goos + "-" + remoteTarget.goarch + " bundle (rice-agent bundle)",
 			"stream a Bash script and the bundle on stdin to " + remoteCommand,
-			"verify size and sha256, extract into ~/.local/share/agent-dry/<version>/",
-			"point ~/.local/share/agent-dry/current at it",
+			"verify size and sha256, extract into a fresh version directory under ~/.local/share/agent-dry/",
 			"write ~/.config/agent-dry/config.json with root when absent",
-			"run ~/.local/share/agent-dry/current/bin/rice-agent " + strings.Join(installArgs, " ")}
+			"run the extracted bin/rice-agent " + strings.Join(installArgs, " "),
+			"point ~/.local/share/agent-dry/current at it on success"}
 		if uninstall {
 			steps = []string{"stream a Bash script on stdin to " + remoteCommand,
 				"run ~/.local/share/agent-dry/current/bin/rice-agent " + strings.Join(installArgs, " ")}
@@ -171,25 +171,37 @@ func remoteInstallScript(b *Bundle, installArgs []string) string {
     echo "rice-agent remote: bundle layout check failed" >&2
     exit 3
   fi
-  if [ -e "$dest" ]; then
-    mv "$dest" "$tmp/old"
-  fi
-  mv "$tmp/x" "$dest"
   if [ -d "$base/current" ] && [ ! -L "$base/current" ]; then
     echo "rice-agent remote: $base/current is a directory, not a symlink" >&2
     exit 3
   fi
-  ln -sfn "$version" "$base/current"
+  # Installed links use the resolved path, so even a reinstall needs a stable new directory.
+  while [ -e "$dest" ] || [ -L "$dest" ]; do
+    dest="$dest.${tmp##*.}"
+  done
+  ln -s "${dest##*/}" "$tmp/current"
   local cfg="$HOME/.config/agent-dry/config.json"
   if [ ! -e "$cfg" ]; then
     mkdir -p "$(dirname "$cfg")"
     printf '{\n  "root": "%s"\n}\n' "$base/current" > "$cfg"
     echo "rice-agent remote: wrote $cfg" >&2
   fi
+  mv "$tmp/x" "$dest"
+  local status=0
+  "$dest/bin/rice-agent" ` + strings.Join(args, " ") + ` </dev/null || {
+    status=$?
+    # A receipt that names this directory means the links already point into it: only the report was cut off.
+    if ! grep -qsF "/${dest##*/}\"" "${XDG_STATE_HOME:-$HOME/.local/state}/agent-dry/install-receipt.json"; then
+      mv "$dest" "$tmp/x"
+      return "$status"
+    fi
+  }
+  case "$OSTYPE" in
+    darwin*) mv -fh "$tmp/current" "$base/current" ;;
+    *) mv -fT "$tmp/current" "$base/current" ;;
+  esac
+  [ "$status" -eq 0 ] || return "$status"
   echo "rice-agent remote: installed $version at $dest" >&2
-  set +e
-  "$base/current/bin/rice-agent" ` + strings.Join(args, " ") + ` </dev/null
-  return $?
 }
 agent_dry_remote_install; exit $?
 `

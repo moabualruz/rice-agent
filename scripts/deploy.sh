@@ -252,7 +252,7 @@ repo=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)
 need git jq tar go
 [ "$skip_ci" -eq 1 ] || need pr-flow
 
-cfg=${AGENT_DRY_CONFIG:-$HOME/.config/rice-agent/config.json}
+cfg=${AGENT_DRY_CONFIG:-$HOME/.config/agent-dry/config.json}
 c_name=()
 c_mode=()
 c_root=()
