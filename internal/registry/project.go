@@ -160,6 +160,7 @@ func parseJustfile(file string) map[string]string {
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(io.LimitReader(f, 1<<20))
+	sc.Buffer(nil, 1<<20+1)
 	comment, private := "", false
 	for sc.Scan() {
 		line := strings.TrimRight(sc.Text(), "\r")
@@ -243,6 +244,7 @@ func makeTargets(root string) []*doc {
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(io.LimitReader(f, 1<<20))
+	sc.Buffer(nil, 1<<20+1)
 	var docs []*doc
 	seen := map[string]bool{}
 	comment := ""
