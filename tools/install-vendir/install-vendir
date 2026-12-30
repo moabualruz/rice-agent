@@ -118,29 +118,27 @@ command -v curl >/dev/null 2>&1 || {
   exit 3
 }
 
+[[ "$dest" == */* ]] || dest="./$dest"
 mkdir -p "$(dirname "$dest")"
+tmp="$(mktemp "${dest}.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
 if [ -n "$fetch" ]; then
-  # fetch-asset.sh checks the checksum and puts the file in place only when it is right.
-  bash "$fetch" "$url" "$want" "$dest" || {
+  bash "$fetch" "$url" "$want" "$tmp" || {
     echo "install-vendir: download failed: $url" >&2
     exit 1
   }
-  chmod +x "$dest"
-  "$dest" version
-  exit 0
-fi
-tmp="$(mktemp "${dest}.XXXXXX")"
-trap 'rm -f "$tmp"' EXIT
-if ! curl -fsSL --retry 3 --connect-timeout 20 --speed-limit 1000 --speed-time 30 -o "$tmp" "$url"; then
-  echo "install-vendir: download failed: $url" >&2
-  exit 1
-fi
-got="$(sha256_of "$tmp")"
-if [ "$got" != "$want" ]; then
-  echo "install-vendir: checksum mismatch for $asset: got $got, want $want" >&2
-  exit 1
+else
+  if ! curl -fsSL --retry 3 --connect-timeout 20 --speed-limit 1000 --speed-time 30 -o "$tmp" "$url"; then
+    echo "install-vendir: download failed: $url" >&2
+    exit 1
+  fi
+  got="$(sha256_of "$tmp")"
+  if [ "$got" != "$want" ]; then
+    echo "install-vendir: checksum mismatch for $asset: got $got, want $want" >&2
+    exit 1
+  fi
 fi
 chmod +x "$tmp"
+"$tmp" version
 mv "$tmp" "$dest"
 trap - EXIT
-"$dest" version

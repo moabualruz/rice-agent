@@ -91,13 +91,34 @@ for place in tools templates; do
 #!/usr/bin/env bash
 printf '%s\n' "$@" >"${STUB_ARGS:?}"
 [ -z "${STUB_FETCH_FAIL:-}" ] || exit "$STUB_FETCH_FAIL"
-printf '#!/bin/sh\necho "vendir version stub"\n' >"$3"
+printf '#!/bin/sh\necho "vendir version stub"\nexit %s\n' "${STUB_PROBE:-0}" >"$3"
 EOF
   export STUB_ARGS="$tmp/args-$place"
   STUB_CURL_FAIL=1 PATH="$stub:$PATH" expect_exit "$place/fetch is used, curl is not" 0 bash "$repo/scripts/install-vendir.sh" "$repo/out/vendir"
   expect_in "$place/fetch: the installed file runs" out "vendir version stub"
-  want_args="$(printf '%s\n' "https://github.com/carvel-dev/vendir/releases/download/v0.46.2/vendir-linux-amd64" 0b4bad28b765c4cbf0cc2234d0d420bcf2d352b58eb202e9c55263374f95bd71 "$repo/out/vendir")"
-  if [ "$(cat "$STUB_ARGS")" = "$want_args" ]; then pass "$place/fetch gets address, checksum and DEST"; else fail "$place/fetch got other arguments"; fi
+  want_args="$(printf '%s\n' "https://github.com/carvel-dev/vendir/releases/download/v0.46.2/vendir-linux-amd64" 0b4bad28b765c4cbf0cc2234d0d420bcf2d352b58eb202e9c55263374f95bd71 "$repo/out/vendir.")"
+  if [[ "$(cat "$STUB_ARGS")" == "$want_args"?* ]]; then pass "$place/fetch gets address, checksum and sibling file"; else fail "$place/fetch got other arguments"; fi
+done
+dest="$repo/out/vendir"
+cp "$dest" "$tmp/original"
+cat >"$stub/sha256sum" <<'EOF'
+#!/usr/bin/env bash
+echo 0b4bad28b765c4cbf0cc2234d0d420bcf2d352b58eb202e9c55263374f95bd71
+EOF
+chmod +x "$stub/sha256sum"
+for method in helper direct; do
+  cp "$tmp/original" "$dest"
+  chmod 750 "$dest"
+  if [ "$method" = helper ]; then
+    STUB_PROBE=42 expect_exit "helper probe fails" 42 bash "$repo/scripts/install-vendir.sh" "$dest"
+  else
+    STUB_BYTES=$'#!/bin/sh\nexit 42\n' expect_exit "direct probe fails" 42 run "$dest"
+  fi
+  if cmp -s "$tmp/original" "$dest" && [ -n "$(find "$dest" -perm 0750)" ]; then
+    pass "$method preserves working vendir"
+  else
+    fail "$method changed working vendir"
+  fi
 done
 STUB_FETCH_FAIL=7 PATH="$stub:$PATH" expect_exit "a failed helper exits 1 and does not fall back to curl" 1 bash "$repo/scripts/install-vendir.sh" "$repo/no/vendir"
 if [ ! -e "$repo/no/vendir" ]; then pass "a failed helper leaves no DEST"; else fail "a failed helper left DEST"; fi
