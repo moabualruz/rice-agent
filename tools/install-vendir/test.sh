@@ -99,6 +99,19 @@ EOF
   want_args="$(printf '%s\n' "https://github.com/carvel-dev/vendir/releases/download/v0.46.2/vendir-linux-amd64" 0b4bad28b765c4cbf0cc2234d0d420bcf2d352b58eb202e9c55263374f95bd71 "$repo/out/vendir.")"
   if [[ "$(cat "$STUB_ARGS")" == "$want_args"?* ]]; then pass "$place/fetch gets address, checksum and sibling file"; else fail "$place/fetch got other arguments"; fi
 done
+mkdir "$tmp/directory"
+ln -s "$tmp/directory" "$tmp/linked-directory"
+export STUB_ARGS="$tmp/directory-fetch"
+for target in directory linked-directory missing/ missing/. missing/..; do
+  expect_exit "reject directory destination $target" 2 bash "$repo/scripts/install-vendir.sh" "$tmp/$target"
+  expect_in "explain invalid destination $target" err "DEST must name a file"
+done
+expect_exit "dry run rejects a directory" 2 run --dry-run "$tmp/directory"
+if [ ! -e "$STUB_ARGS" ] && [ ! -e "$tmp/missing" ] && [ -z "$(ls -A "$tmp/directory")" ]; then
+  pass "invalid destinations do not fetch or install"
+else
+  fail "invalid destination caused a fetch or write"
+fi
 dest="$repo/out/vendir"
 cp "$dest" "$tmp/original"
 cat >"$stub/sha256sum" <<'EOF'
